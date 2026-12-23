@@ -1,0 +1,53 @@
+name: Local OIDC boot and realm verification
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-only-keycloak:
+    # Standard free public-repository runners only.
+    if: github.event.repository.private == false
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Prepare disposable identity and TLS material
+        run: |
+          python scripts/prepare_local_argus.py prepare "$RUNNER_TEMP/local-oidc"
+          python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" config
+      - name: Boot only the private IdP and verify actual HTTPS discovery
+        run: |
+          python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" bootstrap
+          curl --fail --silent --retry 5 --retry-delay 2 --resolve id.argus.test:443:127.0.0.1             --cacert "$RUNNER_TEMP/local-oidc/tls/ca.crt"             https://id.argus.test/realms/master/.well-known/openid-configuration             > "$RUNNER_TEMP/discovery.json"
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          config = json.loads((Path(os.environ["RUNNER_TEMP"]) / "discovery.json").read_text())
+          assert config["issuer"] == "https://id.argus.test/realms/master"
+          assert config["jwks_uri"].startswith("https://id.argus.test/realms/master/")
+          assert config["token_endpoint"].startswith("https://id.argus.test/realms/master/")
+          PY
+      - name: Verify imported ARGUS realm and disabled public PKCE client
+        run: python scripts/verify_local_oidc_import.py --env-file "$RUNNER_TEMP/local-oidc/private.env"
+      - name: Verify no application or IdP database is publicly published
+        run: |
+          compose() { docker compose --project-name argus-private-local --env-file "$RUNNER_TEMP/local-oidc/private.env" -f compose.private.yaml -f compose.local-oidc.yaml "$@"; }
+          for service in oidc-db keycloak; do
+            test -z "$(docker port "$(compose ps -q "$service")")"
+          done
+          test -z "$(compose ps -q api)"
+          test -z "$(compose ps -q worker)"
+          test -z "$(compose ps -q dashboard)"
+          docker port "$(compose ps -q local-tls)" | grep -q '127.0.0.1:443'
+      - if: always()
+        run: |
+          python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" down || true
+          rm -f "$RUNNER_TEMP/discovery.json"

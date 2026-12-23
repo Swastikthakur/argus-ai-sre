@@ -35,7 +35,16 @@ BROWSER = {
     "ARGUS_BROWSER_OIDC_REDIRECT_URI",
 }
 ANCHOR = {"ARGUS_AUDIT_HEAD_ENDPOINT", "ARGUS_AUDIT_HEAD_TOKEN"}
-ALLOWED = REQUIRED | BROWSER | ANCHOR | {"ARGUS_BROWSER_OIDC_SCOPE"}
+LOCAL_SECRETS = {"ARGUS_LOCAL_OIDC_DB_ADMIN_PASSWORD", "ARGUS_LOCAL_OIDC_DB_PASSWORD"}
+LOCAL_REQUIRED = LOCAL_SECRETS | {
+    "ARGUS_LOCAL_OIDC_IMAGE",
+    "ARGUS_LOCAL_TLS_PROXY_IMAGE",
+    "ARGUS_LOCAL_TLS_CERT_FILE",
+    "ARGUS_LOCAL_TLS_KEY_FILE",
+    "ARGUS_LOCAL_TLS_CA_FILE",
+}
+LOCAL_OPTIONAL = {"ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD"}
+ALLOWED = REQUIRED | BROWSER | ANCHOR | LOCAL_REQUIRED | LOCAL_OPTIONAL | {"ARGUS_BROWSER_OIDC_SCOPE"}
 SECRETS = {
     "ARGUS_PRIVATE_DB_ADMIN_PASSWORD",
     "ARGUS_PRIVATE_DB_PASSWORD",
@@ -99,8 +108,30 @@ def endpoint(value, name):
     return parsed
 
 
-def validate(config):
+def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False):
+    local_keys = (LOCAL_REQUIRED | LOCAL_OPTIONAL) & set(config)
+    if local_keys and not local_oidc:
+        raise ValueError("Local identity configuration requires --local-oidc; no fallback to generic authentication")
+    if local_oidc:
+        missing = sorted(name for name in LOCAL_REQUIRED if not config.get(name))
+        if missing:
+            raise ValueError("Missing local identity settings: " + ", ".join(missing))
+    elif bootstrap:
+        raise ValueError("The bootstrap action requires --local-oidc")
+
     secret_names = SECRETS | ({"ARGUS_AUDIT_HEAD_TOKEN"} if config.get("ARGUS_AUDIT_HEAD_TOKEN") else set())
+    if local_oidc:
+        secret_names |= LOCAL_SECRETS
+        temporary_user = config.get("ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "")
+        temporary_password = config.get("ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD", "")
+        if bool(temporary_user) != bool(temporary_password):
+            raise ValueError("Bootstrap user and password must be provided or removed together")
+        if temporary_password:
+            secret_names.add("ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD")
+        if bootstrap and not temporary_password:
+            raise ValueError("Bootstrap requires the one-time temporary admin credential")
+        if not (bootstrap or allow_unenrolled) and temporary_password:
+            raise ValueError("Remove temporary bootstrap credentials before starting the ARGUS application")
     all_secrets = []
     for name in sorted(secret_names):
         value = config.get(name, "")
@@ -120,7 +151,7 @@ def validate(config):
         creators = json.loads(config["ARGUS_OIDC_ORG_CREATORS"])
         if (
             not isinstance(creators, list)
-            or not (1 <= len(creators) <= 20)
+            or not ((0 if local_oidc and allow_unenrolled else 1) <= len(creators) <= 20)
             or any(not isinstance(subject, str) or not subject.strip() or len(subject) > 255 for subject in creators)
             or len(set(creators)) != len(creators)
         ):
@@ -146,6 +177,38 @@ def validate(config):
         if not all(config.get(name) for name in ANCHOR):
             raise ValueError("Audit anchor endpoint and independent secret must be configured together")
         endpoint(config["ARGUS_AUDIT_HEAD_ENDPOINT"], "ARGUS_AUDIT_HEAD_ENDPOINT")
+    if local_oidc:
+        expected = {
+            "ARGUS_OIDC_ISSUER": "https://id.argus.test/realms/argus",
+            "ARGUS_OIDC_JWKS_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/certs",
+            "ARGUS_OIDC_AUDIENCE": "argus-private-api",
+            "ARGUS_BROWSER_OIDC_CLIENT_ID": "argus-console",
+            "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/auth",
+            "ARGUS_BROWSER_OIDC_TOKEN_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/token",
+            "ARGUS_BROWSER_OIDC_REDIRECT_URI": "https://app.argus.test/console",
+        }
+        if any(config.get(k) != v for k, v in expected.items()):
+            raise ValueError(
+                "Local identity must use the fixed loopback issuer, API audience and exact browser callback"
+            )
+        for name in ("ARGUS_LOCAL_OIDC_IMAGE", "ARGUS_LOCAL_TLS_PROXY_IMAGE"):
+            if not re.fullmatch(r"[A-Za-z0-9._/:-]+(?:@sha256:[a-f0-9]{64})?", config[name]):
+                raise ValueError("Invalid image reference")
+        for name in ("ARGUS_LOCAL_TLS_CA_FILE", "ARGUS_LOCAL_TLS_CERT_FILE", "ARGUS_LOCAL_TLS_KEY_FILE"):
+            path = Path(config[name])
+            if not path.is_absolute() or path.is_symlink():
+                raise ValueError("Use absolute regular TLS file paths")
+            try:
+                resolved = path.resolve(strict=True)
+                mode = resolved.stat().st_mode
+                if (
+                    resolved.is_relative_to(ROOT)
+                    or not stat.S_ISREG(mode)
+                    or (name.endswith("KEY_FILE") and mode & 0o077)
+                ):
+                    raise ValueError("Keep private TLS keys outside the repository with mode 0600")
+            except OSError:
+                raise ValueError("TLS material is missing") from None
     return browser_enabled
 
 
@@ -158,11 +221,19 @@ def compose_environment():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", required=True, type=Path)
-    parser.add_argument("action", choices=["check", "config", "up", "status", "down"], default="check", nargs="?")
+    parser.add_argument("--local-oidc", action="store_true", help="Use private local Keycloak + TLS overlay")
+    parser.add_argument(
+        "action", choices=["check", "config", "bootstrap", "up", "status", "down"], default="check", nargs="?"
+    )
     args = parser.parse_args()
     try:
         config = read_config(args.env_file)
-        browser = validate(config)
+        browser = validate(
+            config,
+            local_oidc=args.local_oidc,
+            bootstrap=args.action == "bootstrap",
+            allow_unenrolled=args.action in {"check", "config", "bootstrap", "status", "down"},
+        )
         print(
             "Private runtime configuration validated offline; interactive browser sign-in "
             + ("configured" if browser else "not configured")
@@ -177,6 +248,7 @@ def main():
     commands = {
         "config": ["config", "--quiet"],
         "up": ["up", "--build", "-d", "--wait", "--wait-timeout", "300"],
+        "bootstrap": ["up", "-d", "--wait", "--wait-timeout", "300", "oidc-db", "keycloak", "local-tls"],
         "status": ["ps"],
         "down": ["down"],
     }
@@ -184,7 +256,7 @@ def main():
         "docker",
         "compose",
         "--project-name",
-        "argus-private",
+        "argus-private-local" if args.local_oidc else "argus-private",
         "--project-directory",
         str(ROOT),
         "--env-file",
@@ -192,6 +264,8 @@ def main():
         "-f",
         str(ROOT / "compose.private.yaml"),
     ]
+    if args.local_oidc:
+        base += ["-f", str(ROOT / "compose.local-oidc.yaml")]
     try:
         subprocess.run(
             base + ["config", "--quiet"],

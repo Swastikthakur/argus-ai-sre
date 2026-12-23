@@ -67,7 +67,9 @@ def exchange(body: Exchange, response: Response):
     if not re.fullmatch(r"[!-~]+", body.code):
         raise HTTPException(400, "Invalid authorization code")
     try:
-        with httpx.Client(timeout=8, follow_redirects=False, trust_env=False) as client:
+        with httpx.Client(
+            timeout=8, follow_redirects=False, trust_env=False, verify=identity.oidc_tls_context()
+        ) as client:
             token_response = client.post(
                 cfg["token_url"],
                 data={
