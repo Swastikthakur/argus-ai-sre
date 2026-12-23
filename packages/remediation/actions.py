@@ -107,7 +107,9 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
         if s.get(db.Workspace, tenant).emergency:
             raise HTTPException(409, "Emergency stop is active")
         execution.status = "verifying"
-        execution.lease_until = db.now() + 90
+        # Whole-second deadlines round-trip exactly across PostgreSQL drivers.
+        # A new claim waits for expiry, so the deadline remains a fencing value.
+        execution.lease_until = float(int(db.now() + 90))
         lease = execution.lease_until
         s.commit()
         eid = execution.id

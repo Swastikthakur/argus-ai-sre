@@ -209,6 +209,46 @@ def provider_hypotheses(state, baseline):
         "temperature": 0.1,
         "max_tokens": 1500,
     }
+    if body["model"] in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+        # Strict structured outputs are supported by the Groq GPT-OSS models.
+        # Keep the response schema simple; Pydantic still enforces length bounds
+        # and evidence validation below remains authoritative.
+        strings = {"type": "string"}
+        string_list = {"type": "array", "items": strings}
+        fields = {
+            "service": strings,
+            "cause": strings,
+            "supporting_evidence": string_list,
+            "contradictory_evidence": string_list,
+            "confidence": strings,
+            "next_action": strings,
+        }
+        body["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "incident_hypotheses",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["hypotheses"],
+                    "properties": {
+                        "hypotheses": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": fields,
+                                "required": list(fields),
+                                "additionalProperties": False,
+                            },
+                        }
+                    },
+                },
+            },
+        }
+        body.pop("max_tokens", None)
+        body["max_completion_tokens"] = 3000
+        body["reasoning_effort"] = "low"
     try:
         with httpx.Client(timeout=30) as c:
             r = c.post(

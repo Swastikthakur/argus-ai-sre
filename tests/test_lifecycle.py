@@ -238,6 +238,10 @@ def test_provider_alias_mapping_and_policy(client, monkeypatch):
             pass
 
         def post(self, *a, **kw):
+            request = kw["json"]
+            assert request["response_format"]["json_schema"]["strict"] is True
+            assert request["reasoning_effort"] == "low"
+            assert request["max_completion_tokens"] == 3000
             return Response()
 
     monkeypatch.setenv("ARGUS_PROVIDER", "groq")
@@ -327,3 +331,24 @@ module.investigate(sys.argv[2], sys.argv[3])
     assert recover_stale() == 0
     assert client.get("/v1/incidents/" + iid, headers=h).json()["root_cause"] == "payments"
     assert len(client.get("/v1/approvals", headers=h).json()) == 1
+
+
+def test_verification_uses_exact_roundtrip_lease(client, monkeypatch):
+    from sqlalchemy import select
+    import packages.remediation.actions as actions
+
+    h = auth(client)
+    client.post("/v1/faults", headers=h, json={"service": "payments", "kind": "service_crash", "duration": 120})
+    iid = client.post("/v1/traffic", headers=h, json={"count": 1}).json()["incidents"][0]
+    client.post(f"/v1/incidents/{iid}/investigate", headers=h)
+    approval = client.get("/v1/approvals", headers=h).json()[0]
+    original = actions.generate_traffic
+
+    async def inspect_lease(tenant, count):
+        with db.Session() as s:
+            record = s.scalar(select(db.Remediation).where(db.Remediation.approval_id == approval["id"]))
+            assert record.lease_until.is_integer()
+        return await original(tenant, count)
+
+    monkeypatch.setattr(actions, "generate_traffic", inspect_lease)
+    assert client.post(f"/v1/approvals/{approval['id']}", headers=h, json={"action": "approve"}).json()["recovered"]
