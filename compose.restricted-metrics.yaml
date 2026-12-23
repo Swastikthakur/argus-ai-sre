@@ -1,0 +1,10 @@
+# Separate project selected by --restricted-metrics; never reuse general deployment volumes.
+services:
+  api:
+    environment:
+      ARGUS_RESTRICTED_METRICS_ONLY: "1"
+      ARGUS_PROVIDER: deterministic
+  worker:
+    environment:
+      ARGUS_RESTRICTED_METRICS_ONLY: "1"
+      ARGUS_PROVIDER: deterministic

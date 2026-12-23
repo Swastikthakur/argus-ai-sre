@@ -156,10 +156,31 @@ def test_local_port_configuration_is_exact_and_isolated(tmp_path):
 
 def test_bootstrap_environment_is_only_in_temporary_overlay():
     from pathlib import Path
+
     root = Path(__file__).resolve().parents[1]
     normal = (root / "compose.local-oidc.yaml").read_text()
     temporary = (root / "compose.local-oidc.bootstrap.yaml").read_text()
-    for key, source in (("KC_BOOTSTRAP_ADMIN_USERNAME", "ARGUS_LOCAL_OIDC_BOOTSTRAP_USER"),
-                        ("KC_BOOTSTRAP_ADMIN_PASSWORD", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD")):
+    for key, source in (
+        ("KC_BOOTSTRAP_ADMIN_USERNAME", "ARGUS_LOCAL_OIDC_BOOTSTRAP_USER"),
+        ("KC_BOOTSTRAP_ADMIN_PASSWORD", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD"),
+    ):
         assert key not in normal
         assert f"{key}: ${{{source}:?required}}" in temporary
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="OpenSSL unavailable")
+def test_restricted_metrics_requires_private_oidc_without_models_or_audit(tmp_path):
+    target = tmp_path / "metrics-private"
+    prepare_local_argus.prepare(target, https_port=8443)
+    config = private_compose.read_config(target / "private.env")
+    assert private_compose.validate(
+        config, local_oidc=True, restricted_metrics=True, bootstrap=True, allow_unenrolled=True
+    )
+    with pytest.raises(ValueError, match="Restricted metrics"):
+        private_compose.validate(config, restricted_metrics=True)
+    with pytest.raises(ValueError, match="Restricted metrics"):
+        private_compose.validate(config, local_oidc=True, local_model=True, restricted_metrics=True)
+    with pytest.raises(ValueError, match="Restricted metrics"):
+        private_compose.validate(
+            dict(config, ARGUS_AUDIT_HEAD_ENDPOINT="https://fixture.invalid"), local_oidc=True, restricted_metrics=True
+        )

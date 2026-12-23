@@ -7,7 +7,7 @@ import os
 import time
 import json
 from collections import defaultdict, deque
-from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi import FastAPI, Depends, HTTPException, Request, Header
 from fastapi.responses import StreamingResponse, JSONResponse, PlainTextResponse
 from sqlalchemy.exc import OperationalError
 from pydantic import BaseModel, Field
@@ -59,6 +59,9 @@ async def lifespan(app):
 
     assert_production_config()
     db.init_db()
+    from argus.restricted_metrics import assert_clean
+
+    assert_clean()
     yield
 
 
@@ -84,6 +87,10 @@ limits: dict[str, deque[float]] = defaultdict(deque)
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
+    from argus import restricted_metrics
+
+    if restricted_metrics.enabled() and not restricted_metrics.allow_route(request.method, request.url.path):
+        return JSONResponse({"detail": "Mutation disabled in restricted metrics profile"}, status_code=403)
     ip = request.client.host if request.client else "unknown"
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > 1_200_000:
@@ -213,6 +220,7 @@ def config():
         "faults": FAULTS,
         "public": os.getenv("ARGUS_PUBLIC_DEMO") == "1",
         "production": os.getenv("ARGUS_PRODUCTION") == "1",
+        "restricted_metrics_only": os.getenv("ARGUS_RESTRICTED_METRICS_ONLY") == "1",
     }
 
 
@@ -585,8 +593,8 @@ def monitor_signals(namespace: str | None = None, service: str | None = None, te
 
 
 @app.post("/v1/monitor/ingest")
-def monitor_ingest(body: Batch, tenant=Depends(connector_actor)):
-    return ingest(tenant, body)
+def monitor_ingest(body: Batch, tenant=Depends(connector_actor), authorization: str = Header(default="")):
+    return ingest(tenant, body, authorization=authorization)
 
 
 @app.post("/v1/monitor/sweep")

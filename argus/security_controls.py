@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from argus import db
+from argus import db, restricted_metrics
 from argus.security_models import RateBucket, RetentionPolicy
 from argus.safety import actor, operator
 
@@ -56,17 +56,27 @@ def retention(tenant=Depends(actor)):
     with db.Session() as session:
         row = session.get(RetentionPolicy, tenant)
         return {
-            "raw_signal_days": row.raw_signal_days if row else 30,
-            "scope": "Raw connector observations only; incident snapshots and audit records are preserved.",
+            "raw_signal_days": min(row.raw_signal_days if row else 29, 29)
+            if restricted_metrics.enabled()
+            else (row.raw_signal_days if row else 30),
+            "scope": "Restricted numeric records only; no derived data persisted."
+            if restricted_metrics.enabled()
+            else "Raw connector observations only; incident snapshots and audit records are preserved.",
         }
 
 
 @router.post("/retention")
 def set_retention(body: RetentionInput, tenant=Depends(operator)):
     self_hosted()
+    if restricted_metrics.enabled() and body.raw_signal_days > restricted_metrics.RETENTION_DAYS:
+        raise HTTPException(422, "Restricted metrics retention cannot exceed 29 days")
     with db.Session() as session:
         session.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
+        if restricted_metrics.enabled() and restricted_metrics.disconnected(session, tenant):
+            raise HTTPException(403, "Disconnected restricted workspace cannot be re-enabled")
         row = session.get(RetentionPolicy, tenant)
+        if restricted_metrics.enabled() and body.raw_signal_days > restricted_metrics.days_for(session, tenant):
+            raise HTTPException(422, "Restricted retention may only decrease; expired records cannot be restored")
         if row is None:
             row = RetentionPolicy(tenant=tenant, raw_signal_days=body.raw_signal_days)
             session.add(row)
@@ -87,7 +97,10 @@ def enforce_retention(batch=200):
         rows = list(session.scalars(select(db.Workspace.id)))
         for tenant in rows:
             policy = session.get(RetentionPolicy, tenant)
-            cutoff = db.now() - (policy.raw_signal_days if policy else 30) * 86400
+            days = policy.raw_signal_days if policy else 30
+            if restricted_metrics.enabled():
+                days = min(days, restricted_metrics.RETENTION_DAYS)
+            cutoff = db.now() - days * 86400
             ids = list(
                 session.scalars(
                     select(db.ExternalSignal.id)

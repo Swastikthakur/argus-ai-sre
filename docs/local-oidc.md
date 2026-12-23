@@ -317,3 +317,60 @@ python3 scripts/private_compose.py --local-oidc --local-model --env-file /path/t
 Use the same flag for subsequent operations while the relay bearer is configured.
 To return to deterministic mode, remove the relay bearer from the private env file
 and start without `--local-model`; do not delete database volumes.
+
+### Restricted numeric-metrics pilot (separate private project)
+
+Use only where an authorized customer expressly permits numeric CloudWatch
+metrics and fixed alarm states. `--restricted-metrics` uses a different Compose
+project (`argus-private-metrics`) and named volumes. Prepare a **new dedicated
+private env and identity installation**; do not point existing generic data at
+this profile. Do not run the two profiles on overlapping host ports. Confirm
+FileVault/full-disk encryption, customer agreement, network boundaries, backup
+policy and running-host schedule before any live telemetry. No model, cloud or
+local, and no external audit destination can be enabled in this profile.
+
+The endpoint accepts only the closed CloudWatch numeric/enum schema and fixed
+namespace `metrics-pilot`, aliases `resource-01` through `resource-30`, alarm
+aliases `alarm-01` through `alarm-30`, and hashed external IDs. The local collector enforces an owner-only exact-config hash and independent
+approval contract before opening an AWS client in restricted mode. Only
+`get_metric_statistics` is allowed; continuous `--watch` is disabled. Use a
+separate owner-only JSON approval contract with keys `config_sha256`,
+`region`, `resources`, `alarms`, `poll_interval_seconds`,
+`max_calls_per_poll`, and `max_attempts_31_days`. Set them to the actual
+agreed scope; a contract is not AWS billing control. Dry-validate first, and
+pass `--approved-contract /private/approved-poll.json --live` only at the
+customer-approved one-shot time. The collector consumes that local approval
+file with an exclusive marker before constructing the AWS client; preserve
+the marker and never repeat a live poll without fresh authorization.
+Do not place real resource identifiers in aliases. Inventory is calculated from source rows on read; no
+incident, investigation, service inventory copy, hypothesis, model, SLO policy,
+postmortem, deployment, log, trace or remediation is persisted. Audit payloads
+retain only bounded integer operational counts; the existing HMAC chain remains.
+Startup rejects incompatible stored records rather than silently deleting them.
+
+Retention is capped at 29 days for a one-day safety margin and may only decrease; stale records are
+not returned even before worker housekeeping, which prunes bounded batches
+every minute. This is logical record retention, not proof of physical erasure
+from database pages, WAL, snapshots or SSD media. No unmanaged backups, exports,
+screenshots or sync folders may contain customer data. If the host sleeps or
+is off, housekeeping is not running. Schedule and verify the customer-approved
+retention and disconnect deadline and manage encrypted-storage/WAL/backup
+physical deletion separately before promising a physical-erasure SLA.
+
+At disconnect, stop the authorized collector, revoke the customer-side role
+trust and local credentials, confirm no further ingestion, and run the local
+operator-only preview of logical erasure in the restricted API container:
+
+```sh
+python -m argus.restricted_metrics --workspace WORKSPACE_ID
+```
+
+Only after explicit authorized confirmation of the exact workspace, execute
+`python -m argus.restricted_metrics --workspace WORKSPACE_ID --confirm WORKSPACE_ID`.
+This immediately revokes connector tokens, permanently marks that workspace
+disconnected, deletes all its numeric source rows, and records counts only. It
+does not alter other workspaces and cannot be re-enabled through the retention
+API. Separately erase the dedicated customer config, encryption key/volume, WAL
+and any approved backups, and verify completion within the owner's agreed
+seven-day deadline. Do not use volume deletion on shared or existing generic
+storage. No claim of physical storage erasure is made from logical deletion alone.

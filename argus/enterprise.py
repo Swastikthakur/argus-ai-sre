@@ -8,10 +8,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, update
+from sqlalchemy import select, update, text
 from sqlalchemy.exc import IntegrityError
 
-from argus import db, identity
+from argus import db, identity, restricted_metrics
 from argus.enterprise_models import (
     Organization,
     OrganizationInvitation,
@@ -143,7 +143,23 @@ def me(subject: str = Depends(enterprise_subject)):
 def create_organization(data: OrganizationInput, subject: str = Depends(enterprise_subject)):
     if subject not in identity.organization_creators():
         raise HTTPException(403, "Organization creation requires explicitly provisioned OIDC subject")
+    if restricted_metrics.enabled() and (
+        data.name != "Restricted monitoring"
+        or data.workspace_name != "Numeric metrics"
+        or data.environment != "production"
+    ):
+        raise HTTPException(422, "Use generic organization and production workspace labels in restricted metrics mode")
     with db.Session() as s:
+        if restricted_metrics.enabled():
+            # Dedicated PostgreSQL deployment: serialize initial provisioning even with no existing rows.
+            if s.get_bind().dialect.name == "postgresql":
+                s.execute(text("SELECT pg_advisory_xact_lock(774421093)"))
+            elif s.get_bind().dialect.name == "sqlite":
+                s.execute(text("BEGIN IMMEDIATE"))
+            else:
+                raise HTTPException(503, "Unsupported restricted provisioning database")
+            if s.scalar(select(Organization.id).limit(1)):
+                raise HTTPException(409, "Restricted deployment permits one organization")
         org = Organization(name=data.name)
         s.add(org)
         s.flush()

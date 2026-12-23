@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from argus import db
+from argus import db, restricted_metrics
 from argus.connector_models import ManagedConnector
 from argus.production import ensure_configured
 from argus.safety import actor, connector_actor, digest, operator
@@ -98,6 +98,12 @@ def register(body: ConnectorInput, response: Response, tenant=Depends(operator))
     with db.Session() as s:
         # Serialize registration so a workspace cannot race past its connector quota.
         s.get(db.Workspace, tenant, with_for_update=True)
+        if restricted_metrics.enabled():
+            restricted_metrics.lock_active_workspace(s, tenant)
+            if body.name != restricted_metrics.CONNECTOR_NAME or body.environment != restricted_metrics.NAMESPACE:
+                raise HTTPException(422, "Use the restricted generic connector name and namespace")
+            if s.scalar(select(ManagedConnector.id).where(ManagedConnector.tenant == tenant).limit(1)):
+                raise HTTPException(409, "Restricted workspace permits one managed connector; rotate its token")
         if len(list(s.scalars(select(ManagedConnector.id).where(ManagedConnector.tenant == tenant).limit(100)))) >= 100:
             raise HTTPException(409, "Connector limit reached")
         raw, token = new_token(s, tenant)
@@ -128,6 +134,8 @@ def connectors(tenant=Depends(actor)):
 def rotate(connector_id: str, response: Response, tenant=Depends(operator)):
     response.headers["Cache-Control"] = "no-store"
     with db.Session() as s:
+        if restricted_metrics.enabled():
+            restricted_metrics.lock_active_workspace(s, tenant)
         row, old_token = owned(s, tenant, connector_id, lock=True)
         old_token.revoked = True
         raw, token = new_token(s, tenant)
@@ -143,6 +151,8 @@ def rotate(connector_id: str, response: Response, tenant=Depends(operator)):
 @router.post("/connectors/{connector_id}/revoke")
 def revoke(connector_id: str, tenant=Depends(operator)):
     with db.Session() as s:
+        if restricted_metrics.enabled():
+            s.get(db.Workspace, tenant, with_for_update=True)
         row, token = owned(s, tenant, connector_id, lock=True)
         if not token.revoked:
             token.revoked = True
@@ -162,6 +172,10 @@ def test_connection(connector_id: str, tenant=Depends(actor)):
 @router.post("/heartbeat")
 def heartbeat(body: Heartbeat, authorization: str = Header(), tenant=Depends(connector_actor)):
     with db.Session() as s:
+        if restricted_metrics.enabled():
+            restricted_metrics.lock_active_workspace(s, tenant)
+            restricted_metrics.validate_heartbeat(body.integrations, body.discovered_services)
+            restricted_metrics.active_connector(s, tenant, authorization)
         # Recheck the token binding under the row lock so rotation/revocation races fail closed.
         key = digest(authorization[7:])
         row = s.scalar(

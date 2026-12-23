@@ -44,7 +44,14 @@ LOCAL_REQUIRED = LOCAL_SECRETS | {
     "ARGUS_LOCAL_TLS_CA_FILE",
 }
 LOCAL_OPTIONAL = {"ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD", "ARGUS_LOCAL_HTTPS_PORT"}
-ALLOWED = REQUIRED | BROWSER | ANCHOR | LOCAL_REQUIRED | LOCAL_OPTIONAL | {"ARGUS_BROWSER_OIDC_SCOPE", "ARGUS_LOCAL_MODEL_RELAY_TOKEN"}
+ALLOWED = (
+    REQUIRED
+    | BROWSER
+    | ANCHOR
+    | LOCAL_REQUIRED
+    | LOCAL_OPTIONAL
+    | {"ARGUS_BROWSER_OIDC_SCOPE", "ARGUS_LOCAL_MODEL_RELAY_TOKEN"}
+)
 SECRETS = {
     "ARGUS_PRIVATE_DB_ADMIN_PASSWORD",
     "ARGUS_PRIVATE_DB_PASSWORD",
@@ -120,7 +127,13 @@ def local_origin_settings(config):
     return port, id_host, app_host, "https://" + id_host, "https://" + app_host
 
 
-def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False, local_model=False):
+def validate(
+    config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False, local_model=False, restricted_metrics=False
+):
+    if restricted_metrics and (not local_oidc or local_model or any(config.get(k) for k in ANCHOR)):
+        raise ValueError(
+            "Restricted metrics require separate private local identity and no model or external audit destination"
+        )
     if local_model and (not local_oidc or bootstrap):
         raise ValueError("Local model requires enrolled local identity, never bootstrap")
     if bool(config.get("ARGUS_LOCAL_MODEL_RELAY_TOKEN")) != local_model:
@@ -187,7 +200,9 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
             parsed = endpoint(config[name], name, approved_ports)
             if (parsed.hostname, parsed.port or 443) != (issuer.hostname, issuer.port or 443):
                 raise ValueError("Browser sign-in endpoints must use the configured issuer origin")
-        callback = endpoint(config["ARGUS_BROWSER_OIDC_REDIRECT_URI"], "ARGUS_BROWSER_OIDC_REDIRECT_URI", approved_ports)
+        callback = endpoint(
+            config["ARGUS_BROWSER_OIDC_REDIRECT_URI"], "ARGUS_BROWSER_OIDC_REDIRECT_URI", approved_ports
+        )
         if callback.path != "/console":
             raise ValueError("Approved HTTPS browser redirect must have the exact path /console")
         scope = config.get("ARGUS_BROWSER_OIDC_SCOPE") or "openid profile"
@@ -240,13 +255,15 @@ def compose_environment(config=None, local_oidc=False):
     if local_oidc:
         port, id_host, app_host, id_origin, app_origin = local_origin_settings(config)
         # Derived nonsecret values cannot be supplied by the env file.
-        env.update({
-            "ARGUS_LOCAL_HTTPS_PORT": str(port),
-            "ARGUS_LOCAL_IDP_HOST": id_host,
-            "ARGUS_LOCAL_APP_HOST": app_host,
-            "ARGUS_LOCAL_IDP_ORIGIN": id_origin,
-            "ARGUS_LOCAL_APP_ORIGIN": app_origin,
-        })
+        env.update(
+            {
+                "ARGUS_LOCAL_HTTPS_PORT": str(port),
+                "ARGUS_LOCAL_IDP_HOST": id_host,
+                "ARGUS_LOCAL_APP_HOST": app_host,
+                "ARGUS_LOCAL_IDP_ORIGIN": id_origin,
+                "ARGUS_LOCAL_APP_ORIGIN": app_origin,
+            }
+        )
     return env
 
 
@@ -255,6 +272,7 @@ def main():
     parser.add_argument("--env-file", required=True, type=Path)
     parser.add_argument("--local-oidc", action="store_true", help="Use private local Keycloak + TLS overlay")
     parser.add_argument("--local-model", action="store_true", help="Use authenticated native local model relay")
+    parser.add_argument("--restricted-metrics", action="store_true", help="Use a separate numeric-only private project")
     parser.add_argument(
         "action", choices=["check", "config", "bootstrap", "up", "status", "down"], default="check", nargs="?"
     )
@@ -266,6 +284,7 @@ def main():
             local_oidc=args.local_oidc,
             bootstrap=args.action == "bootstrap",
             local_model=args.local_model,
+            restricted_metrics=args.restricted_metrics,
             allow_unenrolled=args.action in {"check", "config", "bootstrap", "status", "down"},
         )
         print(
@@ -290,7 +309,9 @@ def main():
         "docker",
         "compose",
         "--project-name",
-        "argus-private-local" if args.local_oidc else "argus-private",
+        "argus-private-metrics"
+        if args.restricted_metrics
+        else ("argus-private-local" if args.local_oidc else "argus-private"),
         "--project-directory",
         str(ROOT),
         "--env-file",
@@ -304,6 +325,8 @@ def main():
             base += ["-f", str(ROOT / "compose.local-oidc.bootstrap.yaml")]
     if args.local_model:
         base += ["-f", str(ROOT / "compose.local-model.yaml")]
+    if args.restricted_metrics:
+        base += ["-f", str(ROOT / "compose.restricted-metrics.yaml")]
     try:
         subprocess.run(
             base + ["config", "--quiet"],
@@ -314,7 +337,9 @@ def main():
             stderr=subprocess.DEVNULL,
         )
         if args.action != "config":
-            subprocess.run(base + commands[args.action], env=compose_environment(config, args.local_oidc), cwd=ROOT, check=True)
+            subprocess.run(
+                base + commands[args.action], env=compose_environment(config, args.local_oidc), cwd=ROOT, check=True
+            )
         else:
             print("Docker Compose model validated without printing secrets")
     except (OSError, subprocess.CalledProcessError):
