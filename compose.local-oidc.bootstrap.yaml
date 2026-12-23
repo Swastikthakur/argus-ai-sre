@@ -1,0 +1,6 @@
+# Temporary initial provisioning only. Never include during normal app startup.
+services:
+  keycloak:
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${ARGUS_LOCAL_OIDC_BOOTSTRAP_USER:?required}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD:?required}

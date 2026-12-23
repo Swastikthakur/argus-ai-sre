@@ -152,3 +152,14 @@ def test_local_port_configuration_is_exact_and_isolated(tmp_path):
         private.endpoint("https://corporate.example.test:8443", "issuer")
     with pytest.raises(ValueError, match="different HTTPS port"):
         prepare.prepare(directory, https_port=443)
+
+
+def test_bootstrap_environment_is_only_in_temporary_overlay():
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    normal = (root / "compose.local-oidc.yaml").read_text()
+    temporary = (root / "compose.local-oidc.bootstrap.yaml").read_text()
+    for key, source in (("KC_BOOTSTRAP_ADMIN_USERNAME", "ARGUS_LOCAL_OIDC_BOOTSTRAP_USER"),
+                        ("KC_BOOTSTRAP_ADMIN_PASSWORD", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD")):
+        assert key not in normal
+        assert f"{key}: ${{{source}:?required}}" in temporary

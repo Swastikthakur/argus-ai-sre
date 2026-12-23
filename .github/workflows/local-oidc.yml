@@ -45,6 +45,29 @@ jobs:
           PY
       - name: Verify imported ARGUS realm and disabled public PKCE client
         run: python scripts/verify_local_oidc_import.py --env-file "$RUNNER_TEMP/local-oidc/private.env"
+      - name: Verify Keycloak restarts without temporary bootstrap environment
+        run: |
+          python - <<'PYCI'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from private_compose import compose_environment, read_config
+          f = Path(os.environ["RUNNER_TEMP"]) / "local-oidc/private.env"
+          env = compose_environment(read_config(f), True)
+          base = ["docker", "compose", "--project-name", "argus-private-local", "--env-file", str(f),
+                  "-f", "compose.private.yaml", "-f", "compose.local-oidc.yaml"]
+          subprocess.run(base + ["up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "180", "keycloak"], env=env, check=True)
+          cid = subprocess.check_output(base + ["ps", "-q", "keycloak"], env=env, text=True).strip()
+          settings = json.loads(subprocess.check_output(["docker", "inspect", cid]))[0]["Config"]["Env"]
+          assert not any(v.startswith(("KC_BOOTSTRAP_ADMIN_USERNAME=", "KC_BOOTSTRAP_ADMIN_PASSWORD=")) for v in settings)
+          subprocess.run(base + ["restart", "local-tls"], env=env, check=True)
+          PYCI
+          port=${{ matrix.port }}
+          origin=https://id.argus.test
+          if [ "$port" != "443" ]; then origin="$origin:$port"; fi
+          curl --fail --silent --retry 10 --retry-delay 3 --resolve "id.argus.test:$port:127.0.0.1" \
+            --cacert "$RUNNER_TEMP/local-oidc/tls/ca.crt" \
+            "$origin/realms/argus/.well-known/openid-configuration" > /dev/null
       - name: Verify no application or IdP database is publicly published
         run: |
           compose() { docker compose --project-name argus-private-local --env-file "$RUNNER_TEMP/local-oidc/private.env" -f compose.private.yaml -f compose.local-oidc.yaml "$@"; }
