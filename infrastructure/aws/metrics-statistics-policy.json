@@ -1,0 +1,12 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyMetricStatistics",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:GetMetricStatistics"],
+      "Resource": "*",
+      "Condition": {"StringEquals": {"aws:RequestedRegion": "REPLACE_WITH_APPROVED_REGION"}}
+    }
+  ]
+}

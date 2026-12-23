@@ -208,3 +208,166 @@ def test_real_sdk_shapes_with_stubbed_response(config):
         signals, degraded = collect(config, client, now)
         assert len(signals) == 10 and not degraded
         stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def statistics_config(config):
+    data = config.model_dump()
+    data["retrieval_mode"] = "get_metric_statistics"
+    data["resources"] = data["resources"][:2]
+    return Config.model_validate(data)
+
+
+class StatisticsCloudWatch(FakeCloudWatch):
+    def __init__(self, failure_at=None, invalid=None):
+        super().__init__()
+        self.failure_at = failure_at
+        self.invalid = invalid
+
+    def get_metric_data(self, **kwargs):
+        raise AssertionError("Statistics mode must never use billed GetMetricData")
+
+    def get_metric_statistics(self, **query):
+        self.calls.append(query)
+        if self.failure_at == len(self.calls):
+            raise RuntimeError("private AWS exception")
+        metric = query["MetricName"]
+        assert query["Period"] == 60
+        assert query["EndTime"] - query["StartTime"] == timedelta(hours=6)
+        if metric == "TargetResponseTime":
+            assert query["ExtendedStatistics"] == ["p95"] and "Statistics" not in query
+            value = {"ExtendedStatistics": {"p95": 0.42}}
+        else:
+            assert "ExtendedStatistics" not in query
+            stat = query["Statistics"][0]
+            if metric in ("RequestCount", "HTTPCode_Target_5XX_Count"):
+                assert stat == "Sum"
+            value = {stat: 100 if metric == "RequestCount" else 30 if metric == "HTTPCode_Target_5XX_Count" else 2}
+        points = [
+            {"Timestamp": query["StartTime"] + timedelta(minutes=i), **value, "Unit": "None"}
+            for i in reversed(range(360))
+        ]
+        if metric == "HTTPCode_Target_5XX_Count":
+            if self.invalid == "missing":
+                points.pop(0)
+            elif self.invalid == "duplicate":
+                points[-1]["Timestamp"] = points[0]["Timestamp"]
+            elif self.invalid == "negative":
+                points[0]["Sum"] = -1
+            elif self.invalid == "overflow":
+                points[0]["Sum"] = 10**18
+            elif self.invalid == "nan":
+                points[0]["Sum"] = float("nan")
+            elif self.invalid == "bad_timestamp":
+                points[0]["Timestamp"] = query["EndTime"]
+            elif self.invalid == "fractional_timestamp":
+                points[0]["Timestamp"] += timedelta(microseconds=1)
+            elif self.invalid == "oversized":
+                points.append(points[0])
+        if metric == "TargetResponseTime" and self.invalid == "missing_percentile":
+            points[0]["ExtendedStatistics"] = {}
+        return {"Datapoints": points, "Label": "must-not-export"}
+
+
+def test_statistics_mode_correct_sums_and_p95(statistics_config):
+    aws = StatisticsCloudWatch()
+    rows, degraded = collect(statistics_config, aws)
+    assert not degraded and len(aws.calls) == 8  # Seven metrics, one alarm call.
+    assert aws.calls[-1] == "DescribeAlarms"
+    by_window = {row.payload["window"]: row.payload for row in rows if row.kind == "window"}
+    assert set(by_window) == set(WINDOWS)
+    for window, minutes in WINDOWS.items():
+        assert by_window[window]["total"] == minutes * 100
+        assert by_window[window]["errors"] == minutes * 30
+    alb = next(row for row in rows if row.kind == "inventory" and row.service == "api")
+    assert alb.payload["metrics"]["TargetResponseTime"] == 0.42
+    assert "must-not-export" not in str(rows)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing", "duplicate", "negative", "overflow", "nan", "bad_timestamp", "fractional_timestamp", "oversized"],
+)
+def test_statistics_mode_data_error_is_unknown(statistics_config, invalid):
+    aws = StatisticsCloudWatch(invalid=invalid)
+    rows, degraded = collect(statistics_config, aws)
+    assert degraded
+    assert not any(row.kind == "window" for row in rows)
+    alb = next(row for row in rows if row.kind == "inventory" and row.service == "api")
+    assert alb.payload["missing"] == ["HTTPCode_Target_5XX_Count"] or (
+        invalid == "oversized" and "HTTPCode_Target_5XX_Count" in alb.payload["missing"]
+    )
+
+
+def test_statistics_missing_percentile_does_not_fabricate_value(statistics_config):
+    rows, degraded = collect(statistics_config, StatisticsCloudWatch(invalid="missing_percentile"))
+    assert degraded
+    alb = next(row for row in rows if row.kind == "inventory" and row.service == "api")
+    assert alb.payload["missing"] == ["TargetResponseTime"]
+    assert len([row for row in rows if row.kind == "window"]) == len(WINDOWS)
+
+
+def test_statistics_api_failure_stops_poll_no_fallback(statistics_config):
+    aws = StatisticsCloudWatch(failure_at=2)
+    rows, degraded = collect(statistics_config, aws)
+    assert degraded and len(aws.calls) == 2
+    assert not any(row.kind == "window" or row.kind == "alert" for row in rows)
+    assert not any("private AWS exception" in str(row) for row in rows)
+
+
+def test_statistics_request_cap(config, statistics_config):
+    from connectors.aws_cloudwatch import MAX_STATISTICS_REQUESTS
+
+    data = config.model_dump()
+    data["retrieval_mode"] = "get_metric_statistics"
+    with pytest.raises(ValueError, match="request budget"):
+        Config.model_validate(data)
+    # Exact cap: ALB (5), RDS (6), optional alarms (1).
+    data["resources"] = [data["resources"][0], data["resources"][2]]
+    at_cap = Config.model_validate(data)
+    assert at_cap.statistics_request_count() == MAX_STATISTICS_REQUESTS
+    aws = StatisticsCloudWatch()
+    collect(at_cap, aws)
+    assert len(aws.calls) == MAX_STATISTICS_REQUESTS
+    # Guard remains in place even if a model is mutated after validation.
+    statistics_config.resources = config.resources
+    aws = StatisticsCloudWatch()
+    with pytest.raises(ValueError, match="request budget"):
+        collect(statistics_config, aws)
+    assert not aws.calls
+    assert config.retrieval_mode == "get_metric_data"  # Prior behavior retained.
+
+
+def test_statistics_mode_sdk_contract(statistics_config):
+    import boto3
+    from botocore.stub import Stubber
+    from datetime import datetime, timezone
+    from argus.aws_metrics import METRICS, NAMESPACES, DIMENSIONS
+
+    client = boto3.client(
+        "cloudwatch",
+        region_name=statistics_config.region,
+        aws_access_key_id="fixture",
+        aws_secret_access_key="fixture",
+    )
+    now = db.now()
+    end = datetime.fromtimestamp((int(now) // 60 - 2) * 60, timezone.utc)
+    fake = StatisticsCloudWatch()
+    with Stubber(client) as stubber:
+        for resource in statistics_config.resources:
+            for metric, stat in METRICS[resource.kind].items():
+                params = {
+                    "Namespace": NAMESPACES[resource.kind],
+                    "MetricName": metric,
+                    "Dimensions": [{"Name": k, "Value": resource.dimensions[k]} for k in DIMENSIONS[resource.kind]],
+                    "StartTime": end - timedelta(hours=6),
+                    "EndTime": end,
+                    "Period": 60,
+                    ("ExtendedStatistics" if stat == "p95" else "Statistics"): [stat],
+                }
+                stubber.add_response("get_metric_statistics", fake.get_metric_statistics(**params), params)
+        alarms = {"AlarmNames": ["synthetic-private-alarm-name"], "AlarmTypes": ["MetricAlarm", "CompositeAlarm"]}
+        stubber.add_response("describe_alarms", fake.describe_alarms(**alarms), alarms)
+        rows, degraded = collect(statistics_config, client, now)
+        assert len(rows) == 7 and not degraded
+        stubber.assert_no_pending_responses()
