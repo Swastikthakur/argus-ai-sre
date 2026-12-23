@@ -27,6 +27,31 @@ python3 scripts/prepare_local_argus.py check "$HOME/argus-private-local"
 python3 scripts/prepare_local_argus.py prepare "$HOME/argus-private-local"
 ```
 
+Linux uses HTTPS port 443 by default. On a native Mac, prefer an unprivileged
+loopback port when the VM's port-forwarder cannot guarantee a private 443
+listener:
+
+```sh
+python3 scripts/prepare_local_argus.py prepare "$HOME/argus-private-local" --https-port 8443
+```
+
+The selected port is explicit in the private env file. In 8443 mode every
+console and identity URL below must include `:8443` (for example
+`https://app.argus.test:8443/console`); issuer/JWKS and valid redirects are
+derived from the same validated origin. Existing realms are not rewritten by
+startup import; use the owner's reviewed migration procedure rather than
+overwriting identity data. Only 443 or 8443 is accepted for this local recipe.
+Generic corporate IdP configuration retains its existing HTTPS policy.
+
+On Colima/Lima verify the **actual Mac host listener**, not just the published
+guest-container port. Lima v2 automatic forwarding may fall back to wildcard
+binding for privileged ports or match guest loopback listeners. If necessary,
+use a dedicated instance with automatic forwarding disabled, a documented
+catch-all ignore rule (`guestIPMustBeZero: false`) and an explicit local SSH
+forward bound to `127.0.0.1:8443`; verify no non-loopback listener and deny a
+safe own-host LAN-address probe. Never change the firewall or bind wildcard
+to make setup easier.
+
 The check only probes the local Docker daemon and capacity; it does not download
 images, start services or create credentials. The prepare action creates a new
 owner-only directory with a private env file and generates separate database,

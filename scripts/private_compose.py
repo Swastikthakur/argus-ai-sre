@@ -43,7 +43,7 @@ LOCAL_REQUIRED = LOCAL_SECRETS | {
     "ARGUS_LOCAL_TLS_KEY_FILE",
     "ARGUS_LOCAL_TLS_CA_FILE",
 }
-LOCAL_OPTIONAL = {"ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD"}
+LOCAL_OPTIONAL = {"ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD", "ARGUS_LOCAL_HTTPS_PORT"}
 ALLOWED = REQUIRED | BROWSER | ANCHOR | LOCAL_REQUIRED | LOCAL_OPTIONAL | {"ARGUS_BROWSER_OIDC_SCOPE"}
 SECRETS = {
     "ARGUS_PRIVATE_DB_ADMIN_PASSWORD",
@@ -90,7 +90,7 @@ def read_config(path: Path):
     return result
 
 
-def endpoint(value, name):
+def endpoint(value, name, allowed_ports=(None, 443)):
     try:
         parsed = urlsplit(value)
         if (
@@ -100,12 +100,24 @@ def endpoint(value, name):
             or parsed.password
             or parsed.query
             or parsed.fragment
-            or parsed.port not in (None, 443)
+            or parsed.port not in allowed_ports
         ):
             raise ValueError
     except ValueError:
-        raise ValueError(name + " must be a trusted HTTPS endpoint on port 443") from None
+        raise ValueError(name + " must be a trusted HTTPS endpoint on an approved port") from None
     return parsed
+
+
+def local_origin_settings(config):
+    """Only the independently tested default and native-Mac HTTPS ports."""
+    raw = config.get("ARGUS_LOCAL_HTTPS_PORT", "443")
+    if raw not in ("443", "8443"):
+        raise ValueError("Local HTTPS port must be 443 or 8443")
+    port = int(raw)
+    suffix = "" if port == 443 else f":{port}"
+    id_host = "id.argus.test" + suffix
+    app_host = "app.argus.test" + suffix
+    return port, id_host, app_host, "https://" + id_host, "https://" + app_host
 
 
 def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False):
@@ -143,8 +155,10 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
         raise ValueError("Every database, Redis, internal and audit secret must be distinct")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{7,63}", config["ARGUS_INSTANCE_ID"]):
         raise ValueError("ARGUS_INSTANCE_ID must be a unique, non-identifying 8–64 character identifier")
-    issuer = endpoint(config["ARGUS_OIDC_ISSUER"], "ARGUS_OIDC_ISSUER")
-    endpoint(config["ARGUS_OIDC_JWKS_URL"], "ARGUS_OIDC_JWKS_URL")
+    port = local_origin_settings(config)[0] if local_oidc else 443
+    approved_ports = (None, 443) if port == 443 else (port,)
+    issuer = endpoint(config["ARGUS_OIDC_ISSUER"], "ARGUS_OIDC_ISSUER", approved_ports)
+    endpoint(config["ARGUS_OIDC_JWKS_URL"], "ARGUS_OIDC_JWKS_URL", approved_ports)
     if not config["ARGUS_OIDC_AUDIENCE"].strip():
         raise ValueError("Set ARGUS_OIDC_AUDIENCE to the issuer-provisioned API audience")
     try:
@@ -164,10 +178,10 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
         if not all(config.get(name) for name in BROWSER):
             raise ValueError("Browser OAuth/PKCE settings must be configured together")
         for name in BROWSER - {"ARGUS_BROWSER_OIDC_CLIENT_ID", "ARGUS_BROWSER_OIDC_REDIRECT_URI"}:
-            parsed = endpoint(config[name], name)
+            parsed = endpoint(config[name], name, approved_ports)
             if (parsed.hostname, parsed.port or 443) != (issuer.hostname, issuer.port or 443):
                 raise ValueError("Browser sign-in endpoints must use the configured issuer origin")
-        callback = endpoint(config["ARGUS_BROWSER_OIDC_REDIRECT_URI"], "ARGUS_BROWSER_OIDC_REDIRECT_URI")
+        callback = endpoint(config["ARGUS_BROWSER_OIDC_REDIRECT_URI"], "ARGUS_BROWSER_OIDC_REDIRECT_URI", approved_ports)
         if callback.path != "/console":
             raise ValueError("Approved HTTPS browser redirect must have the exact path /console")
         scope = config.get("ARGUS_BROWSER_OIDC_SCOPE") or "openid profile"
@@ -178,14 +192,15 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
             raise ValueError("Audit anchor endpoint and independent secret must be configured together")
         endpoint(config["ARGUS_AUDIT_HEAD_ENDPOINT"], "ARGUS_AUDIT_HEAD_ENDPOINT")
     if local_oidc:
+        _, _, _, id_origin, app_origin = local_origin_settings(config)
         expected = {
-            "ARGUS_OIDC_ISSUER": "https://id.argus.test/realms/argus",
-            "ARGUS_OIDC_JWKS_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/certs",
+            "ARGUS_OIDC_ISSUER": id_origin + "/realms/argus",
+            "ARGUS_OIDC_JWKS_URL": id_origin + "/realms/argus/protocol/openid-connect/certs",
             "ARGUS_OIDC_AUDIENCE": "argus-private-api",
             "ARGUS_BROWSER_OIDC_CLIENT_ID": "argus-console",
-            "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/auth",
-            "ARGUS_BROWSER_OIDC_TOKEN_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/token",
-            "ARGUS_BROWSER_OIDC_REDIRECT_URI": "https://app.argus.test/console",
+            "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": id_origin + "/realms/argus/protocol/openid-connect/auth",
+            "ARGUS_BROWSER_OIDC_TOKEN_URL": id_origin + "/realms/argus/protocol/openid-connect/token",
+            "ARGUS_BROWSER_OIDC_REDIRECT_URI": app_origin + "/console",
         }
         if any(config.get(k) != v for k, v in expected.items()):
             raise ValueError(
@@ -212,10 +227,21 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
     return browser_enabled
 
 
-def compose_environment():
+def compose_environment(config=None, local_oidc=False):
     # Do not allow inherited environment to override the reviewed secret file
     # or Compose configuration/project selection.
-    return {key: value for key, value in os.environ.items() if not key.startswith(("ARGUS_", "COMPOSE_"))}
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("ARGUS_", "COMPOSE_"))}
+    if local_oidc:
+        port, id_host, app_host, id_origin, app_origin = local_origin_settings(config)
+        # Derived nonsecret values cannot be supplied by the env file.
+        env.update({
+            "ARGUS_LOCAL_HTTPS_PORT": str(port),
+            "ARGUS_LOCAL_IDP_HOST": id_host,
+            "ARGUS_LOCAL_APP_HOST": app_host,
+            "ARGUS_LOCAL_IDP_ORIGIN": id_origin,
+            "ARGUS_LOCAL_APP_ORIGIN": app_origin,
+        })
+    return env
 
 
 def main():
@@ -269,14 +295,14 @@ def main():
     try:
         subprocess.run(
             base + ["config", "--quiet"],
-            env=compose_environment(),
+            env=compose_environment(config, args.local_oidc),
             cwd=ROOT,
             check=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         if args.action != "config":
-            subprocess.run(base + commands[args.action], env=compose_environment(), cwd=ROOT, check=True)
+            subprocess.run(base + commands[args.action], env=compose_environment(config, args.local_oidc), cwd=ROOT, check=True)
         else:
             print("Docker Compose model validated without printing secrets")
     except (OSError, subprocess.CalledProcessError):
