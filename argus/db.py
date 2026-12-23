@@ -1,0 +1,249 @@
+"""Durable state for a tenant-scoped, synthetic incident laboratory."""
+
+from __future__ import annotations
+
+import os
+import time
+import uuid
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.pool import NullPool
+from sqlalchemy.types import TypeDecorator
+
+
+def uid() -> str:
+    return str(uuid.uuid4())
+
+
+def now() -> float:
+    return time.time()
+
+
+class Embedding(TypeDecorator):
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        return dialect.type_descriptor(Vector(384) if dialect.name == "postgresql" else JSON())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    name: Mapped[str] = mapped_column(String(120), default="ARGUS laboratory")
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    created: Mapped[float] = mapped_column(Float, default=now)
+    emergency: Mapped[bool] = mapped_column(Boolean, default=False)
+    role: Mapped[str] = mapped_column(String(20), default="operator")
+
+
+class Fault(Base):
+    __tablename__ = "faults"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    service: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(48))
+    started: Mapped[float] = mapped_column(Float, default=now)
+    expires: Mapped[float] = mapped_column(Float)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    intensity: Mapped[int] = mapped_column(Integer, default=1)
+
+
+class Span(Base):
+    __tablename__ = "telemetry_spans"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    trace_id: Mapped[str] = mapped_column(String(48), index=True)
+    parent_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
+    service: Mapped[str] = mapped_column(String(32), index=True)
+    path: Mapped[str] = mapped_column(String(100))
+    started: Mapped[float] = mapped_column(Float, index=True)
+    duration_ms: Mapped[float] = mapped_column(Float)
+    status: Mapped[int] = mapped_column(Integer)
+    origin_error: Mapped[bool] = mapped_column(Boolean, default=False)
+    code: Mapped[str] = mapped_column(String(64), default="ok")
+    detail: Mapped[str] = mapped_column(Text, default="")
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    service: Mapped[str] = mapped_column(String(32), index=True)
+    title: Mapped[str] = mapped_column(String(180))
+    severity: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(32), default="open", index=True)
+    detected: Mapped[float] = mapped_column(Float, default=now)
+    investigated: Mapped[float | None] = mapped_column(Float, nullable=True)
+    recovered: Mapped[float | None] = mapped_column(Float, nullable=True)
+    root_cause: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    evidence: Mapped[list] = mapped_column(JSON, default=list)
+    hypotheses: Mapped[list] = mapped_column(JSON, default=list)
+    timeline: Mapped[list] = mapped_column(JSON, default=list)
+    affected: Mapped[list] = mapped_column(JSON, default=list)
+    postmortem: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class Alert(Base):
+    __tablename__ = "alerts"
+    __table_args__ = (UniqueConstraint("tenant", "span_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), index=True)
+    span_id: Mapped[str] = mapped_column(ForeignKey("telemetry_spans.id"))
+    condition: Mapped[str] = mapped_column(String(80))
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class Investigation(Base):
+    __tablename__ = "investigations"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), index=True)
+    stage: Mapped[str] = mapped_column(String(40), default="queued")
+    state: Mapped[dict] = mapped_column(JSON, default=dict)
+    usage: Mapped[dict] = mapped_column(JSON, default=dict)
+    started: Mapped[float] = mapped_column(Float, default=now)
+    ended: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class Approval(Base):
+    __tablename__ = "approval_requests"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), unique=True)
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    proposal: Mapped[dict] = mapped_column(JSON)
+    decided: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class Remediation(Base):
+    __tablename__ = "remediation_executions"
+    __table_args__ = (UniqueConstraint("approval_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    approval_id: Mapped[str] = mapped_column(ForeignKey("approval_requests.id"))
+    status: Mapped[str] = mapped_column(String(32))
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class Deployment(Base):
+    __tablename__ = "deployments"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    service: Mapped[str] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(50))
+    event: Mapped[str] = mapped_column(String(80))
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class Runbook(Base):
+    __tablename__ = "runbooks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    title: Mapped[str] = mapped_column(String(140))
+    service: Mapped[str] = mapped_column(String(32))
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list] = mapped_column(Embedding)
+    verified: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Order(Base):
+    __tablename__ = "demo_orders"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    status: Mapped[str] = mapped_column(String(32))
+    amount: Mapped[int] = mapped_column(Integer)
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class Job(Base):
+    __tablename__ = "demo_notification_jobs"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("demo_orders.id"))
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class Audit(Base):
+    __tablename__ = "audit_log"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    event: Mapped[str] = mapped_column(String(80))
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created: Mapped[float] = mapped_column(Float, default=now)
+
+
+def configure(url: str | None = None):
+    global engine, Session
+    url = url or os.getenv("ARGUS_DATABASE_URL", "sqlite:///argus.db")
+    url = url.replace("postgresql://", "postgresql+psycopg://", 1) if url.startswith("postgresql://") else url
+    is_sqlite = url.startswith("sqlite")
+    serverless = os.getenv("ARGUS_SERVERLESS") == "1" and not is_sqlite
+    options = {"poolclass": NullPool, "connect_args": {"prepare_threshold": None}} if serverless else {}
+    if is_sqlite:
+        options["connect_args"] = {"check_same_thread": False, "timeout": 15}
+    engine = create_engine(url, pool_pre_ping=not serverless, **options)
+    if is_sqlite:
+
+        @event.listens_for(engine, "connect")
+        def sqlite_settings(conn, _):
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA journal_mode=WAL")
+
+    Session = sessionmaker(engine, expire_on_commit=False)
+
+
+def init_db():
+    if engine.dialect.name == "postgresql":
+        with engine.begin() as conn:
+            if not conn.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector')").scalar():
+                conn.exec_driver_sql("CREATE EXTENSION IF NOT EXISTS vector")
+    Base.metadata.create_all(engine)
+
+
+def record_audit(session, tenant: str, event_name: str, **payload):
+    session.add(Audit(tenant=tenant, event=event_name, payload=payload))
+
+
+class AccessToken(Base):
+    __tablename__ = "access_tokens"
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    role: Mapped[str] = mapped_column(String(20))
+    expires: Mapped[float] = mapped_column(Float)
+
+
+class EvidenceRecord(Base):
+    __tablename__ = "evidence_records"
+    __table_args__ = (UniqueConstraint("investigation_id", "span_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id"), index=True)
+    span_id: Mapped[str] = mapped_column(ForeignKey("telemetry_spans.id"))
+    snapshot: Mapped[dict] = mapped_column(JSON)
+
+
+class HypothesisRecord(Base):
+    __tablename__ = "hypotheses"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    investigation_id: Mapped[str] = mapped_column(ForeignKey("investigations.id"), index=True)
+    rank: Mapped[int] = mapped_column(Integer)
+    service: Mapped[str] = mapped_column(String(32))
+    content: Mapped[dict] = mapped_column(JSON)
+
+
+class ProviderBudget(Base):
+    __tablename__ = "provider_budgets"
+    day: Mapped[str] = mapped_column(String(10), primary_key=True)
+    reserved: Mapped[int] = mapped_column(Integer, default=0)
+
+
+configure()

@@ -1,0 +1,10 @@
+# Verification
+
+Initial measured local results:
+- 11 backend tests passed, 81% overall statement coverage. Critical API 86%, database 98%, safety 87%, remediation 93%, detection 98%, investigation 92%, demo services 81%, telemetry collection 87%. Optional connector and exporter paths have lower coverage.
+- TypeScript and two frontend unit tests passed. Production Next.js compilation passed; local dependency symlinks prevented a clean standalone bundle trace, so CI builds from a fresh npm install. Browser checks must still be verified.
+- 105 evaluation scenarios executed actual ASGI request handlers; see [raw results](evaluation-results.json). Observed 100% detection, top-1 and top-3 root component identification, grounded evidence and recovery, with no false alerts during baseline probes. Gateway and single-component baselines each scored 51.43%. These synthetic, known-fault scenarios deliberately expose structured origin evidence; do not generalize results to production or LLM accuracy.
+- Median detection 0.0975 s, investigation 0.0616 s, recovery 0.1240 s on the measured local embedded evaluation. Numbers depend on fault type and environment.
+- Compose/Kubernetes/cloud, observability exporters and live provider must be checked independently. Do not count a configured connector as a verified live integration.
+
+- Three live Groq provider attempts: the payments case produced a grounded Groq hypothesis; inventory returned ungrounded model evidence and used the deterministic fallback; notification backlog hit an HTTP provider error and used fallback. All three identified the expected component, but only one was a first-pass live-provider result. See [raw live-provider results](live-provider-results.json). A shorter citation-alias prompt is being tested to improve grounding.

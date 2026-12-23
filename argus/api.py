@@ -1,0 +1,376 @@
+"""Versioned API for a real, isolated demo incident lifecycle."""
+
+from __future__ import annotations
+from contextlib import asynccontextmanager
+import asyncio
+import os
+import time
+import json
+from collections import defaultdict, deque
+from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func
+from argus import db
+from argus.safety import actor, operator, viewer_token, create_workspace, inject, SERVICES, DEPENDENCIES, FAULTS
+from argus.demo import generate_traffic
+from argus.knowledge import seed, retrieve
+from packages.telemetry.collect import spans, serial, aggregate
+from packages.telemetry.detection import detect
+from packages.agents.investigate import investigate
+from packages.remediation.actions import decide, emergency_stop
+
+
+@asynccontextmanager
+async def lifespan(app):
+    db.init_db()
+    yield
+
+
+app = FastAPI(title="ARGUS AI SRE", version="0.1.0", lifespan=lifespan)
+limits = defaultdict(deque)
+
+
+@app.middleware("http")
+async def rate_limit(request: Request, call_next):
+    key = request.client.host if request.client else "unknown"
+    bucket = limits[key]
+    now = time.monotonic()
+    while bucket and bucket[0] < now - 60:
+        bucket.popleft()
+    if len(bucket) >= 120:
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
+    bucket.append(now)
+    return await call_next(request)
+
+
+class Traffic(BaseModel):
+    count: int = Field(3, ge=1, le=10)
+
+
+class FaultInput(BaseModel):
+    service: str
+    kind: str
+    duration: int = Field(120, ge=1, le=300)
+    intensity: int = Field(1, ge=1, le=3)
+
+
+class Decision(BaseModel):
+    action: str
+
+
+class Search(BaseModel):
+    query: str = Field(min_length=2, max_length=300)
+    service: str | None = None
+
+
+def incident_dict(i):
+    return {
+        k: getattr(i, k)
+        for k in (
+            "id",
+            "service",
+            "title",
+            "severity",
+            "status",
+            "detected",
+            "investigated",
+            "recovered",
+            "root_cause",
+            "evidence",
+            "hypotheses",
+            "timeline",
+            "affected",
+            "postmortem",
+        )
+    }
+
+
+def scoped(s, tenant, id):
+    result = s.scalar(select(db.Incident).where(db.Incident.id == id, db.Incident.tenant == tenant))
+    if not result:
+        raise HTTPException(404, "Incident not found")
+    return result
+
+
+@app.get("/")
+def root():
+    return {"service": "ARGUS", "mode": os.getenv("ARGUS_DEMO_MODE", "embedded"), "docs": "/docs"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/ready")
+def ready():
+    with db.Session() as s:
+        s.execute(select(1))
+    return {"status": "ready"}
+
+
+@app.get("/v1/config")
+def config():
+    return {
+        "provider": os.getenv("ARGUS_PROVIDER", "deterministic"),
+        "mode": os.getenv("ARGUS_DEMO_MODE", "embedded"),
+        "faults": FAULTS,
+        "public": os.getenv("ARGUS_PUBLIC_DEMO") == "1",
+    }
+
+
+@app.post("/v1/auth/demo", status_code=201)
+def demo():
+    tenant, token = create_workspace()
+    seed(tenant)
+    return {"workspace_id": tenant, "token": token, "role": "operator"}
+
+
+@app.post("/v1/auth/viewer", status_code=201)
+def viewer(tenant=Depends(operator)):
+    return {"token": viewer_token(tenant), "role": "viewer"}
+
+
+@app.get("/v1/services")
+def services(tenant=Depends(actor)):
+    metrics = {r["service"]: r for r in aggregate(tenant)}
+    return [
+        {
+            "name": n,
+            "dependencies": DEPENDENCIES[n],
+            "telemetry": metrics.get(n),
+            "state": (
+                "degraded" if metrics[n]["latest_status"] >= 500 or metrics[n]["latest_origin_error"] else "healthy"
+            )
+            if n in metrics
+            else "unobserved",
+        }
+        for n in SERVICES
+    ]
+
+
+@app.post("/v1/traffic")
+async def traffic(body: Traffic, tenant=Depends(operator)):
+    with db.Session() as s:
+        if s.get(db.Workspace, tenant).emergency:
+            raise HTTPException(409, "Emergency stop is active")
+        if (
+            os.getenv("ARGUS_PUBLIC_DEMO") == "1"
+            and s.scalar(
+                select(func.count()).select_from(db.Span).where(db.Span.tenant == tenant, db.Span.service == "gateway")
+            )
+            + body.count
+            > 60
+        ):
+            raise HTTPException(429, "Workspace traffic budget reached")
+    result = await generate_traffic(tenant, body.count)
+    return {"requests": result, "incidents": detect(tenant)}
+
+
+@app.post("/v1/faults", status_code=201)
+def faults(body: FaultInput, tenant=Depends(operator)):
+    return {"id": inject(tenant, body.service, body.kind, body.duration, body.intensity)}
+
+
+@app.get("/v1/faults")
+def list_faults(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {
+                "id": f.id,
+                "service": f.service,
+                "kind": f.kind,
+                "expires": f.expires,
+                "active": f.active and f.expires > db.now(),
+            }
+            for f in s.scalars(
+                select(db.Fault).where(db.Fault.tenant == tenant).order_by(db.Fault.started.desc()).limit(100)
+            )
+        ]
+
+
+@app.post("/v1/detect")
+def scan(tenant=Depends(operator)):
+    return {"incidents": detect(tenant)}
+
+
+@app.get("/v1/incidents")
+def incidents(limit: int = 30, offset: int = 0, tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            incident_dict(i)
+            for i in s.scalars(
+                select(db.Incident)
+                .where(db.Incident.tenant == tenant)
+                .order_by(db.Incident.detected.desc())
+                .limit(min(max(1, limit), 100))
+                .offset(max(0, offset))
+            )
+        ]
+
+
+@app.get("/v1/incidents/{id}")
+def incident(id: str, tenant=Depends(actor)):
+    with db.Session() as s:
+        return incident_dict(scoped(s, tenant, id))
+
+
+@app.post("/v1/incidents/{id}/investigate")
+def investigate_route(id: str, tenant=Depends(operator)):
+    with db.Session() as s:
+        scoped(s, tenant, id)
+        if s.get(db.Workspace, tenant).emergency:
+            raise HTTPException(409, "Emergency stop is active")
+    return incident_dict(investigate(tenant, id))
+
+
+@app.get("/v1/approvals")
+def approvals(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {"id": a.id, "incident_id": a.incident_id, "status": a.status, "proposal": a.proposal}
+            for a in s.scalars(select(db.Approval).where(db.Approval.tenant == tenant).limit(100))
+        ]
+
+
+@app.post("/v1/approvals/{id}")
+async def approve(id: str, body: Decision, tenant=Depends(operator)):
+    return await decide(tenant, id, body.action)
+
+
+@app.get("/v1/metrics")
+def metrics(tenant=Depends(actor)):
+    return aggregate(tenant)
+
+
+@app.get("/v1/logs")
+def logs(limit: int = 100, tenant=Depends(actor)):
+    return [serial(r) for r in spans(tenant, min(max(limit, 1), 200))]
+
+
+@app.get("/v1/traces")
+def traces(tenant=Depends(actor)):
+    groups = {}
+    for s in spans(tenant, 300):
+        groups.setdefault(s.trace_id, []).append(serial(s))
+    return [
+        {"trace_id": trace, "spans": sorted(rows, key=lambda r: r["started"])}
+        for trace, rows in list(groups.items())[:50]
+    ]
+
+
+@app.get("/v1/deployments")
+def deployments(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {"id": r.id, "service": r.service, "version": r.version, "event": r.event, "created": r.created}
+            for r in s.scalars(
+                select(db.Deployment)
+                .where(db.Deployment.tenant == tenant)
+                .order_by(db.Deployment.created.desc())
+                .limit(100)
+            )
+        ]
+
+
+@app.post("/v1/runbooks/search")
+def search(body: Search, tenant=Depends(actor)):
+    return retrieve(tenant, body.query, body.service)
+
+
+@app.get("/v1/runbooks")
+def runbooks(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {"id": r.id, "title": r.title, "service": r.service, "text": r.text, "verified": r.verified}
+            for r in s.scalars(select(db.Runbook).where(db.Runbook.tenant == tenant))
+        ]
+
+
+@app.get("/v1/postmortems")
+def postmortems(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {"incident_id": r.id, **r.postmortem}
+            for r in s.scalars(select(db.Incident).where(db.Incident.tenant == tenant))
+            if r.postmortem
+        ]
+
+
+@app.get("/v1/audit")
+def audit(tenant=Depends(actor)):
+    with db.Session() as s:
+        return [
+            {"id": r.id, "event": r.event, "payload": r.payload, "created": r.created}
+            for r in s.scalars(
+                select(db.Audit).where(db.Audit.tenant == tenant).order_by(db.Audit.id.desc()).limit(100)
+            )
+        ]
+
+
+@app.get("/v1/analytics")
+def analytics(tenant=Depends(actor)):
+    with db.Session() as s:
+        rows = list(s.scalars(select(db.Incident).where(db.Incident.tenant == tenant)))
+        investigation_rows = list(s.scalars(select(db.Investigation).where(db.Investigation.tenant == tenant)))
+        resolved = [r for r in rows if r.recovered is not None]
+        investigated = [r for r in rows if r.investigated is not None]
+        return {
+            "incidents": len(rows),
+            "open": sum(r.status not in ("resolved", "cancelled") for r in rows),
+            "resolved": len(resolved),
+            "mean_investigation_seconds": sum(r.investigated - r.detected for r in investigated) / len(investigated)
+            if investigated
+            else None,
+            "mean_recovery_seconds": sum(r.recovered - r.detected for r in resolved) / len(resolved)
+            if resolved
+            else None,
+            "tokens": sum(r.usage.get("tokens", 0) for r in investigation_rows),
+            "severity": {sev: sum(r.severity == sev for r in rows) for sev in ("P1", "P2", "P3")},
+            "queue_depth": s.scalar(
+                select(func.count()).select_from(db.Job).where(db.Job.tenant == tenant, db.Job.status == "queued")
+            ),
+        }
+
+
+@app.post("/v1/emergency-stop")
+def stop(tenant=Depends(operator)):
+    emergency_stop(tenant)
+    return {"stopped": True}
+
+
+@app.get("/v1/events")
+async def events(tenant=Depends(actor)):
+    async def stream():
+        for _ in range(10):
+            yield "data: " + json.dumps(analytics(tenant)) + "\n\n"
+            await asyncio.sleep(2)
+
+    return StreamingResponse(stream(), media_type="text/event-stream")
+
+
+@app.get("/v1/evaluation")
+def evaluation(tenant=Depends(actor)):
+    from pathlib import Path
+
+    path = Path(os.getenv("ARGUS_EVALUATION_PATH", "docs/evaluation-results.json"))
+    if not path.exists():
+        return {"status": "not_run", "description": "Run the reproducible evaluation locally to produce results."}
+    return json.loads(path.read_text())
+
+
+@app.get("/v1/diagnostics")
+def diagnostics(tenant=Depends(actor)):
+    # Public workspace must not inspect infrastructure-wide logs and metrics.
+    from packages.telemetry.connectors import postgres_ready, redis_ready, prometheus_health
+
+    result = {"database": postgres_ready(), "redis": redis_ready()}
+    if os.getenv("ARGUS_PUBLIC_DEMO") != "1":
+        result["prometheus"] = prometheus_health()
+    with db.Session() as s:
+        db.record_audit(s, tenant, "diagnostics.checked")
+        s.commit()
+    return result

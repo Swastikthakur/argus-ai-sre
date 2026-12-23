@@ -1,0 +1,154 @@
+{
+  "method": "Three live provider attempts against actual isolated ASGI traces; fallback explicitly distinguished",
+  "results": [
+    {
+      "expected": "payments",
+      "kind": "elevated_error_rate",
+      "observed": "payments",
+      "matched": true,
+      "provider": {
+        "provider": "groq",
+        "tokens": 3624,
+        "estimated_cost": null
+      },
+      "evidence_count": 10,
+      "hypotheses": [
+        {
+          "service": "payments",
+          "cause": "Controlled demo operation failed, causing elevated error rate and 503 responses",
+          "supporting_evidence": [
+            "ddf8a07a-88fe-4544-bade-9028064990e1",
+            "3efba05a-4f41-48bc-84bf-c1d1f3f69246"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "corroborated evidence",
+          "next_action": "Review payments evidence and verify controlled recovery"
+        }
+      ]
+    },
+    {
+      "expected": "inventory",
+      "kind": "faulty_deployment",
+      "observed": "inventory",
+      "matched": true,
+      "provider": {
+        "provider": "deterministic_fallback",
+        "tokens": 3307,
+        "error": "No grounded model hypotheses"
+      },
+      "evidence_count": 8,
+      "hypotheses": [
+        {
+          "service": "inventory",
+          "cause": "faulty_deployment",
+          "supporting_evidence": [
+            "17212293-6490-4180-a022-0faacf1d5479",
+            "ae0acebb-17f5-49bd-8d70-10b35e6c25d9"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "strong evidence",
+          "next_action": "Inspect inventory trace spans and check recovery against fresh traffic"
+        },
+        {
+          "service": "gateway",
+          "cause": "upstream_error",
+          "supporting_evidence": [
+            "010575f0-630c-414f-a7ba-ec1463ec69ac",
+            "2ea0437c-55af-415c-912f-9b10ec9ac3ba"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "downstream symptom only",
+          "next_action": "Inspect gateway trace spans and check recovery against fresh traffic"
+        },
+        {
+          "service": "orders",
+          "cause": "upstream_error",
+          "supporting_evidence": [
+            "948d50dd-de5e-49df-90a1-62fe381e65de",
+            "5642bbf3-d23c-4c3b-84a7-d2fac9d082b8"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "downstream symptom only",
+          "next_action": "Inspect orders trace spans and check recovery against fresh traffic"
+        }
+      ]
+    },
+    {
+      "expected": "notifications",
+      "kind": "queue_backlog",
+      "observed": "notifications",
+      "matched": true,
+      "provider": {
+        "provider": "deterministic_fallback",
+        "tokens": 0,
+        "error": "HTTPStatusError"
+      },
+      "evidence_count": 12,
+      "hypotheses": [
+        {
+          "service": "notifications",
+          "cause": "queue_backlog",
+          "supporting_evidence": [
+            "dab5f121-b424-4816-846d-b838580b47fe",
+            "4774fb04-3644-4a1f-a86f-885c798491a8"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "strong evidence",
+          "next_action": "Inspect notifications trace spans and check recovery against fresh traffic"
+        }
+      ]
+    }
+  ],
+  "alias_prompt_retries": [
+    {
+      "expected": "inventory",
+      "kind": "faulty_deployment",
+      "observed": "inventory",
+      "matched": true,
+      "provider": {
+        "provider": "groq",
+        "tokens": 1680,
+        "estimated_cost": null
+      },
+      "evidence_count": 8,
+      "hypotheses": [
+        {
+          "service": "inventory",
+          "cause": "faulty_deployment",
+          "supporting_evidence": [
+            "bad39e31-50a3-46d0-9f16-850eef3c9b49",
+            "771c29b2-983a-4627-9fa0-678abf419987"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "corroborated evidence",
+          "next_action": "Review inventory evidence and verify controlled recovery"
+        }
+      ]
+    },
+    {
+      "expected": "notifications",
+      "kind": "queue_backlog",
+      "observed": "notifications",
+      "matched": true,
+      "provider": {
+        "provider": "groq",
+        "tokens": 1760,
+        "estimated_cost": null
+      },
+      "evidence_count": 12,
+      "hypotheses": [
+        {
+          "service": "notifications",
+          "cause": "queue_backlog",
+          "supporting_evidence": [
+            "71489ba2-257d-4b62-bcd3-44abba46504a",
+            "22263fec-a3ee-4e26-9e79-f454f8e20c57"
+          ],
+          "contradictory_evidence": [],
+          "confidence": "corroborated evidence",
+          "next_action": "Review notifications evidence and verify controlled recovery"
+        }
+      ]
+    }
+  ]
+}

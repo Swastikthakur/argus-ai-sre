@@ -1,0 +1,171 @@
+"""Fault vocabulary and access policy. No shell commands or external targets."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import os
+import secrets
+
+from fastapi import Header, HTTPException
+from sqlalchemy import select, func
+
+from argus import db
+
+SERVICES = ("gateway", "users", "orders", "inventory", "payments", "notifications")
+DEPENDENCIES = {
+    "gateway": ["users", "orders"],
+    "orders": ["inventory", "payments", "notifications"],
+    "users": [],
+    "inventory": [],
+    "payments": [],
+    "notifications": [],
+}
+FAULTS = {
+    "service_crash": "Service unavailable (simulated process failure)",
+    "elevated_error_rate": "Elevated application errors",
+    "database_connectivity": "Database access failure",
+    "slow_database_queries": "Slow database operation",
+    "memory_pressure": "Bounded memory allocation",
+    "cpu_saturation": "Bounded CPU workload",
+    "cache_unavailability": "Cache dependency unavailable",
+    "broken_dependency": "Broken service dependency",
+    "misconfigured_env": "Invalid demo configuration",
+    "faulty_deployment": "Faulty demo release",
+    "queue_backlog": "Notification queue delay",
+    "increased_latency": "Injected response latency",
+    "intermittent_network": "Intermittent dependency failure",
+    "pool_exhaustion": "Connection pool unavailable",
+    "downstream_timeout": "Downstream call timeout",
+}
+SLOW = {
+    "slow_database_queries",
+    "memory_pressure",
+    "cpu_saturation",
+    "queue_backlog",
+    "increased_latency",
+    "downstream_timeout",
+}
+INTERNAL_KEY = os.getenv("ARGUS_INTERNAL_KEY", "local-development-only")
+
+
+def digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_workspace():
+    token = secrets.token_urlsafe(36)
+    with db.Session() as s:
+        if (
+            os.getenv("ARGUS_PUBLIC_DEMO") == "1"
+            and s.scalar(select(func.count()).select_from(db.Workspace).where(db.Workspace.created > db.now() - 86400))
+            >= 100
+        ):
+            raise HTTPException(429, "Daily workspace limit reached")
+        ws = db.Workspace(token_hash=digest(token))
+        s.add(ws)
+        s.flush()
+        tenant = ws.id
+        db.record_audit(s, tenant, "workspace.created")
+        s.commit()
+    return tenant, token
+
+
+def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
+    if not authorization.startswith("Bearer "):
+        raise HTTPException(401, "Bearer token required")
+    with db.Session() as s:
+        workspace = s.scalar(select(db.Workspace).where(db.Workspace.token_hash == digest(authorization[7:])))
+        if workspace is not None and workspace.created > db.now() - 86400:
+            return workspace.id, "operator"
+        token = s.get(db.AccessToken, digest(authorization[7:]))
+        if token and token.expires > db.now():
+            return token.tenant, token.role
+        raise HTTPException(401, "Invalid or expired session")
+
+
+def actor(authorization: str = Header(default="")) -> str:
+    return session_actor(authorization)[0]
+
+
+def operator(authorization: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization)
+    if role != "operator":
+        raise HTTPException(403, "Operator role required")
+    return tenant
+
+
+def viewer_token(tenant: str):
+    raw = secrets.token_urlsafe(36)
+    with db.Session() as s:
+        s.add(db.AccessToken(digest=digest(raw), tenant=tenant, role="viewer", expires=db.now() + 86400))
+        db.record_audit(s, tenant, "viewer.created")
+        s.commit()
+    return raw
+
+
+def assert_internal(key: str, tenant: str) -> None:
+    if not hmac.compare_digest(key, INTERNAL_KEY):
+        raise HTTPException(403, "Internal demo service only")
+    with db.Session() as s:
+        if s.get(db.Workspace, tenant) is None:
+            raise HTTPException(404, "Workspace not found")
+
+
+def active_fault(tenant: str, service: str):
+    with db.Session() as s:
+        return s.scalar(
+            select(db.Fault)
+            .where(
+                db.Fault.tenant == tenant,
+                db.Fault.service == service,
+                db.Fault.active.is_(True),
+                db.Fault.expires > db.now(),
+            )
+            .order_by(db.Fault.started.desc())
+        )
+
+
+def inject(tenant: str, service: str, kind: str, duration: int, intensity: int = 1):
+    if service not in SERVICES or kind not in FAULTS:
+        raise HTTPException(422, "Unknown demo service or fault")
+    if kind == "queue_backlog" and service != "notifications":
+        raise HTTPException(422, "Queue backlog applies to notifications only")
+    if not 1 <= duration <= 300 or not 1 <= intensity <= 3:
+        raise HTTPException(422, "Fault limits: 1–300 seconds, intensity 1–3")
+    with db.Session() as s:
+        workspace = s.get(db.Workspace, tenant)
+        if workspace.emergency:
+            raise HTTPException(409, "Emergency stop is active")
+        if (
+            os.getenv("ARGUS_PUBLIC_DEMO") == "1"
+            and s.scalar(select(func.count()).select_from(db.Fault).where(db.Fault.tenant == tenant)) >= 10
+        ):
+            raise HTTPException(429, "Workspace fault budget reached")
+        recent = s.scalar(select(db.Fault).where(db.Fault.tenant == tenant, db.Fault.started > db.now() - 3))
+        if recent:
+            raise HTTPException(429, "Wait before introducing another fault")
+        if s.scalar(
+            select(db.Fault).where(
+                db.Fault.tenant == tenant,
+                db.Fault.service == service,
+                db.Fault.active.is_(True),
+                db.Fault.expires > db.now(),
+            )
+        ):
+            raise HTTPException(409, "Service already has an active fault")
+        fault = db.Fault(tenant=tenant, service=service, kind=kind, expires=db.now() + duration, intensity=intensity)
+        s.add(fault)
+        s.flush()
+        if kind in ("faulty_deployment", "misconfigured_env"):
+            s.add(
+                db.Deployment(
+                    tenant=tenant,
+                    service=service,
+                    version="demo-candidate",
+                    event="Controlled configuration or deployment change",
+                )
+            )
+        db.record_audit(s, tenant, "fault.injected", service=service, kind=kind, duration=duration)
+        s.commit()
+        return fault.id
