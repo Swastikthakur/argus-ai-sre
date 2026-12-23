@@ -19,10 +19,13 @@ def notify():
             pass
 
 
-def process_jobs(limit=20):
+def process_jobs(limit=20, tenant=None):
     processed = 0
     with db.Session() as s:
-        q = select(db.Job).where(db.Job.status == "queued").order_by(db.Job.created).limit(limit)
+        q = select(db.Job).where(db.Job.status == "queued")
+        if tenant is not None:
+            q = q.where(db.Job.tenant == tenant)
+        q = q.order_by(db.Job.created).limit(limit)
         if db.engine.dialect.name == "postgresql":
             q = q.with_for_update(skip_locked=True)
         for item in s.scalars(q):

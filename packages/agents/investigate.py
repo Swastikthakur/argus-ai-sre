@@ -297,24 +297,49 @@ def investigate(tenant, incident_id):
         )
         if incident is None:
             raise KeyError(incident_id)
-        if incident.status not in ("open", "uncertain"):
+        if incident.status == "investigating":
+            previous = s.scalar(
+                select(db.Investigation)
+                .where(db.Investigation.incident_id == incident_id, db.Investigation.ended.is_(None))
+                .order_by(db.Investigation.started.desc())
+                .limit(1)
+            )
+            if previous and previous.lease_until > db.now():
+                return incident
+            if previous:
+                previous.stage = "expired"
+                previous.ended = db.now()
+        elif incident.status not in ("open", "uncertain"):
             return incident
-        run = db.Investigation(tenant=tenant, incident_id=incident.id, stage="started")
+        run = db.Investigation(tenant=tenant, incident_id=incident.id, stage="started", lease_until=db.now() + 90)
         s.add(run)
         s.flush()
         rid = run.id
         incident.status = "investigating"
         s.commit()
-    state = graph().invoke(
-        {"tenant": tenant, "incident_id": incident_id, "investigation_id": rid, "timeline": []},
-        config={"configurable": {"thread_id": rid}, "recursion_limit": 12},
-    )
+    try:
+        state = graph().invoke(
+            {"tenant": tenant, "incident_id": incident_id, "investigation_id": rid, "timeline": []},
+            config={"configurable": {"thread_id": rid}, "recursion_limit": 12},
+        )
+    except Exception as exc:
+        with db.Session() as s:
+            incident = s.get(db.Incident, incident_id)
+            record = s.get(db.Investigation, rid)
+            record.stage = "failed"
+            record.ended = db.now()
+            incident.status = "uncertain"
+            incident.usage = {"provider": "unknown", "tokens": 0, "error": type(exc).__name__}
+            db.record_audit(s, tenant, "investigation.failed", incident=incident_id, error=type(exc).__name__)
+            s.commit()
+            return incident
     with db.Session() as s:
         incident = s.get(db.Incident, incident_id)
         incident.evidence = state["evidence"]
         incident.hypotheses = state["hypotheses"]
         incident.root_cause = state["root_cause"] or None
         incident.investigated = db.now()
+        incident.usage = state["usage"]
         incident.status = "awaiting_approval" if incident.root_cause else "uncertain"
         record = s.get(db.Investigation, rid)
         record.usage = state["usage"]

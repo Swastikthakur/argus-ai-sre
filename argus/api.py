@@ -8,7 +8,8 @@ import time
 import json
 from collections import defaultdict, deque
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
+from sqlalchemy.exc import OperationalError
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from argus import db
@@ -18,7 +19,7 @@ from argus.knowledge import seed, retrieve
 from packages.telemetry.collect import spans, serial, aggregate
 from packages.telemetry.detection import detect
 from packages.agents.investigate import investigate
-from packages.remediation.actions import decide, emergency_stop
+from packages.remediation.actions import decide, emergency_stop, verify_recovery
 
 
 @asynccontextmanager
@@ -28,22 +29,30 @@ async def lifespan(app):
 
 
 app = FastAPI(title="ARGUS AI SRE", version="0.1.0", lifespan=lifespan)
-limits = defaultdict(deque)
+limits: dict[str, deque[float]] = defaultdict(deque)
 
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
     key = request.client.host if request.client else "unknown"
+    if len(limits) > 10000:
+        limits.clear()
     bucket = limits[key]
     now = time.monotonic()
     while bucket and bucket[0] < now - 60:
         bucket.popleft()
     if len(bucket) >= 120:
-        from fastapi.responses import JSONResponse
-
         return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
     bucket.append(now)
-    return await call_next(request)
+    request_id = db.uid()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+@app.exception_handler(OperationalError)
+async def unavailable_database(request: Request, exc: OperationalError):
+    return JSONResponse({"detail": "Database temporarily unavailable; retry safely"}, status_code=503)
 
 
 class Traffic(BaseModel):
@@ -84,6 +93,7 @@ def incident_dict(i):
             "timeline",
             "affected",
             "postmortem",
+            "usage",
         )
     }
 
@@ -155,17 +165,13 @@ def services(tenant=Depends(actor)):
 @app.post("/v1/traffic")
 async def traffic(body: Traffic, tenant=Depends(operator)):
     with db.Session() as s:
-        if s.get(db.Workspace, tenant).emergency:
+        workspace = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
+        if workspace is None or workspace.emergency:
             raise HTTPException(409, "Emergency stop is active")
-        if (
-            os.getenv("ARGUS_PUBLIC_DEMO") == "1"
-            and s.scalar(
-                select(func.count()).select_from(db.Span).where(db.Span.tenant == tenant, db.Span.service == "gateway")
-            )
-            + body.count
-            > 60
-        ):
+        if os.getenv("ARGUS_PUBLIC_DEMO") == "1" and workspace.traffic_reserved + body.count > 60:
             raise HTTPException(429, "Workspace traffic budget reached")
+        workspace.traffic_reserved += body.count
+        s.commit()
     result = await generate_traffic(tenant, body.count)
     return {"requests": result, "incidents": detect(tenant)}
 
@@ -222,7 +228,8 @@ def incident(id: str, tenant=Depends(actor)):
 def investigate_route(id: str, tenant=Depends(operator)):
     with db.Session() as s:
         scoped(s, tenant, id)
-        if s.get(db.Workspace, tenant).emergency:
+        workspace = s.get(db.Workspace, tenant)
+        if workspace is None or workspace.emergency:
             raise HTTPException(409, "Emergency stop is active")
     return incident_dict(investigate(tenant, id))
 
@@ -239,6 +246,27 @@ def approvals(tenant=Depends(actor)):
 @app.post("/v1/approvals/{id}")
 async def approve(id: str, body: Decision, tenant=Depends(operator)):
     return await decide(tenant, id, body.action)
+
+
+@app.post("/v1/incidents/{id}/verify")
+async def reverify(id: str, tenant=Depends(operator)):
+    return await verify_recovery(tenant, id)
+
+
+@app.post("/v1/incidents/{id}/memory/review")
+def review_memory(id: str, body: Decision, tenant=Depends(operator)):
+    if body.action not in ("approve", "reject"):
+        raise HTTPException(422, "Expected approve or reject")
+    with db.Session() as s:
+        memory = s.scalar(
+            select(db.IncidentMemory).where(db.IncidentMemory.tenant == tenant, db.IncidentMemory.incident_id == id)
+        )
+        if not memory:
+            raise HTTPException(404, "No verified incident candidate")
+        memory.reviewed = body.action == "approve"
+        db.record_audit(s, tenant, "memory.reviewed", incident=id, reviewed=memory.reviewed)
+        s.commit()
+        return {"reviewed": memory.reviewed}
 
 
 @app.get("/v1/metrics")

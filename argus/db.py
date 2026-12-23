@@ -8,7 +8,9 @@ import uuid
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session as SASession, mapped_column, sessionmaker
+from sqlalchemy.engine import Engine
+from typing import Any
 from sqlalchemy.pool import NullPool
 from sqlalchemy.types import TypeDecorator
 
@@ -41,6 +43,8 @@ class Workspace(Base):
     created: Mapped[float] = mapped_column(Float, default=now)
     emergency: Mapped[bool] = mapped_column(Boolean, default=False)
     role: Mapped[str] = mapped_column(String(20), default="operator")
+    traffic_reserved: Mapped[int] = mapped_column(Integer, default=0)
+    fault_reserved: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class Fault(Base):
@@ -88,6 +92,7 @@ class Incident(Base):
     timeline: Mapped[list] = mapped_column(JSON, default=list)
     affected: Mapped[list] = mapped_column(JSON, default=list)
     postmortem: Mapped[dict] = mapped_column(JSON, default=dict)
+    usage: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class Alert(Base):
@@ -107,6 +112,7 @@ class Investigation(Base):
     tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), index=True)
     stage: Mapped[str] = mapped_column(String(40), default="queued")
+    lease_until: Mapped[float] = mapped_column(Float, default=0)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     usage: Mapped[dict] = mapped_column(JSON, default=dict)
     started: Mapped[float] = mapped_column(Float, default=now)
@@ -130,6 +136,7 @@ class Remediation(Base):
     tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     approval_id: Mapped[str] = mapped_column(ForeignKey("approval_requests.id"))
     status: Mapped[str] = mapped_column(String(32))
+    lease_until: Mapped[float] = mapped_column(Float, default=0)
     result: Mapped[dict] = mapped_column(JSON, default=dict)
     created: Mapped[float] = mapped_column(Float, default=now)
 
@@ -182,13 +189,17 @@ class Audit(Base):
     created: Mapped[float] = mapped_column(Float, default=now)
 
 
+engine: Engine
+Session: sessionmaker[SASession]
+
+
 def configure(url: str | None = None):
     global engine, Session
-    url = url or os.getenv("ARGUS_DATABASE_URL", "sqlite:///argus.db")
+    url = url or os.getenv("ARGUS_DATABASE_URL") or "sqlite:///argus.db"
     url = url.replace("postgresql://", "postgresql+psycopg://", 1) if url.startswith("postgresql://") else url
     is_sqlite = url.startswith("sqlite")
     serverless = os.getenv("ARGUS_SERVERLESS") == "1" and not is_sqlite
-    options = {"poolclass": NullPool, "connect_args": {"prepare_threshold": None}} if serverless else {}
+    options: dict[str, Any] = {"poolclass": NullPool, "connect_args": {"prepare_threshold": None}} if serverless else {}
     if is_sqlite:
         options["connect_args"] = {"check_same_thread": False, "timeout": 15}
     engine = create_engine(url, pool_pre_ping=not serverless, **options)
@@ -244,6 +255,25 @@ class ProviderBudget(Base):
     __tablename__ = "provider_budgets"
     day: Mapped[str] = mapped_column(String(10), primary_key=True)
     reserved: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class Postmortem(Base):
+    __tablename__ = "postmortems"
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), primary_key=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    content: Mapped[dict] = mapped_column(JSON)
+    updated: Mapped[float] = mapped_column(Float, default=now)
+
+
+class IncidentMemory(Base):
+    __tablename__ = "incident_memory"
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), primary_key=True)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    service: Mapped[str] = mapped_column(String(32))
+    content: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list] = mapped_column(Embedding)
+    reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created: Mapped[float] = mapped_column(Float, default=now)
 
 
 configure()

@@ -1,0 +1,11 @@
+{
+  "$schema":"https://openapi.vercel.sh/vercel.json",
+  "framework":"fastapi",
+  "functions":{
+    "main.py":{
+      "maxDuration":300,
+      "includeFiles":"{argus/**,packages/**,docs/evaluation-results.json,docs/live-provider-results.json}",
+      "excludeFiles":"{apps/**,infrastructure/**,services/**,tests/**,scripts/**,.github/**,.venv/**}"
+    }
+  }
+}

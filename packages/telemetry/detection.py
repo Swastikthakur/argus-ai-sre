@@ -29,7 +29,7 @@ def detect(tenant: str, threshold_ms: float = LATENCY_MS):
             )
         )
         known = set(s.scalars(select(db.Alert.span_id).where(db.Alert.tenant == tenant)))
-        traces = {}
+        traces: dict[str, list[db.Span]] = {}
         for row in rows:
             traces.setdefault(row.trace_id, []).append(row)
         incidents = []

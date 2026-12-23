@@ -16,7 +16,7 @@ from packages.telemetry.collect import record, prometheus
 from argus.queue import notify as wake_queue
 from packages.telemetry.otel import service_span
 
-APPS = {}
+APPS: dict[str, FastAPI] = {}
 MODE = os.getenv("ARGUS_DEMO_MODE", "embedded")
 
 

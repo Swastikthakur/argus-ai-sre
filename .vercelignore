@@ -1,0 +1,14 @@
+.git/
+.venv/
+.pytest_cache/
+.coverage
+**/__pycache__/
+**/node_modules/
+**/.next/
+tests/
+infrastructure/
+scripts/
+.env
+.env.*
+*.db
+*.db-*

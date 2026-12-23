@@ -4,7 +4,7 @@ test("real observed incident, investigation and approved recovery",async({page})
  await page.getByRole("button",{name:"Launch laboratory"}).click();
  await expect(page.getByRole("region",{name:"Guided tour"})).toBeVisible({timeout:30000});
  await page.getByRole("button",{name:"Next screen"}).click();
- await expect(page.getByRole("heading",{name:"Fault lab",exact:true})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"Fault lab",exact:true,level:1})).toBeVisible();
  await page.getByRole("button",{name:"Skip tour"}).click();
  await page.getByRole("button",{name:"Generate 3 requests"}).click();
  await expect(page.getByText("3/3 successful",{exact:true})).toBeVisible({timeout:45000});

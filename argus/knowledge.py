@@ -71,4 +71,21 @@ def retrieve(tenant, query, service=None, limit=3):
         }
         for d in docs
     ]
+    with db.Session() as s:
+        query_memory = select(db.IncidentMemory).where(
+            db.IncidentMemory.tenant == tenant, db.IncidentMemory.reviewed.is_(True)
+        )
+        if service:
+            query_memory = query_memory.where(db.IncidentMemory.service == service)
+        for m in s.scalars(query_memory.limit(50)):
+            hits.append(
+                {
+                    "id": m.incident_id,
+                    "title": "Reviewed prior incident",
+                    "service": m.service,
+                    "text": m.content,
+                    "score": round(sum(x * y for x, y in zip(m.embedding, q)), 4),
+                    "verified": True,
+                }
+            )
     return sorted(hits, key=lambda h: h["score"], reverse=True)[:limit]

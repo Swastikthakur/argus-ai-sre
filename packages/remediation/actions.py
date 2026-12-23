@@ -1,7 +1,10 @@
 """Signed-off, tenant-scoped sandbox restoration; never an arbitrary command."""
 
 from __future__ import annotations
-from sqlalchemy import select
+from sqlalchemy import select, func
+import asyncio
+from argus.queue import process_jobs
+from argus.knowledge import embed
 from fastapi import HTTPException
 from argus import db
 from argus.demo import generate_traffic
@@ -57,7 +60,11 @@ async def decide(tenant, approval_id, decision):
                 )
             )
         execution = db.Remediation(
-            tenant=tenant, approval_id=approval.id, status="verifying", result={"cleared_faults": len(faults)}
+            tenant=tenant,
+            approval_id=approval.id,
+            status="verifying",
+            lease_until=db.now() + 90,
+            result={"cleared_faults": len(faults)},
         )
         s.add(execution)
         s.flush()
@@ -69,8 +76,56 @@ async def decide(tenant, approval_id, decision):
         ]
         db.record_audit(s, tenant, "remediation.approved", incident=incident_id, service=service)
         s.commit()
+    return await verify_recovery(tenant, incident_id, eid, claimed=True)
+
+
+async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False):
+    with db.Session() as s:
+        incident = s.scalar(
+            select(db.Incident).where(db.Incident.id == incident_id, db.Incident.tenant == tenant).with_for_update()
+        )
+        if incident is None:
+            raise HTTPException(404, "Incident not found")
+        approval = s.scalar(
+            select(db.Approval).where(
+                db.Approval.incident_id == incident_id, db.Approval.tenant == tenant, db.Approval.status == "approved"
+            )
+        )
+        if not approval:
+            raise HTTPException(409, "No approved remediation")
+        execution = s.scalar(
+            select(db.Remediation)
+            .where(db.Remediation.tenant == tenant, db.Remediation.approval_id == approval.id)
+            .with_for_update()
+        )
+        if not execution or (execution_id and execution.id != execution_id):
+            raise HTTPException(404, "Remediation not found")
+        if execution.status == "verified":
+            return {"status": "approved", "incident_status": "resolved", "recovered": True}
+        if not claimed and execution.status == "verifying" and execution.lease_until > db.now():
+            raise HTTPException(409, "Verification already running")
+        if s.get(db.Workspace, tenant).emergency:
+            raise HTTPException(409, "Emergency stop is active")
+        execution.status = "verifying"
+        execution.lease_until = db.now() + 90
+        s.commit()
+        eid = execution.id
+        proposal = approval.proposal
+        service = proposal["target"]
     verification_started = db.now()
-    traffic = await generate_traffic(tenant, 3)
+    try:
+        traffic = await asyncio.wait_for(generate_traffic(tenant, 3), timeout=45)
+    except Exception as exc:
+        with db.Session() as s:
+            incident = s.get(db.Incident, incident_id)
+            execution = s.get(db.Remediation, eid)
+            execution.status = "verification_failed"
+            execution.lease_until = 0
+            incident.status = "verification_failed"
+            db.record_audit(s, tenant, "verification.failed", incident=incident_id, error=type(exc).__name__)
+            s.commit()
+        return {"status": "approved", "incident_status": "verification_failed", "recovered": False}
+
     recent = [
         row
         for row in spans(tenant, 100, since=verification_started)
@@ -79,10 +134,17 @@ async def decide(tenant, approval_id, decision):
     recovered = all(t["ok"] for t in traffic) and not any(
         r.service == service and (r.origin_error or anomalous_span(r)) for r in recent
     )
+    if service == "notifications":
+        process_jobs(limit=100, tenant=tenant)
+        with db.Session() as s:
+            recovered = recovered and not s.scalar(
+                select(func.count()).select_from(db.Job).where(db.Job.tenant == tenant, db.Job.status == "queued")
+            )
     with db.Session() as s:
         incident = s.get(db.Incident, incident_id)
         execution = s.get(db.Remediation, eid)
         execution.status = "verified" if recovered else "verification_failed"
+        execution.lease_until = 0
         execution.result = {
             **execution.result,
             "fresh_requests": traffic,
@@ -108,6 +170,24 @@ async def decide(tenant, approval_id, decision):
             "investigated": incident.investigated,
             "recovered": incident.recovered,
         }
+        post = s.get(db.Postmortem, incident_id)
+        if post:
+            post.content = incident.postmortem
+            post.updated = db.now()
+        else:
+            s.add(db.Postmortem(incident_id=incident_id, tenant=tenant, content=incident.postmortem))
+        if recovered and not s.get(db.IncidentMemory, incident_id):
+            content = f"Observed incident {incident.title}; root component {service}; approved restore; verified fresh traffic. Evidence count {len(incident.evidence)}."
+            s.add(
+                db.IncidentMemory(
+                    incident_id=incident_id,
+                    tenant=tenant,
+                    service=service,
+                    content=content,
+                    embedding=embed(content),
+                    reviewed=False,
+                )
+            )
         db.record_audit(s, tenant, "remediation.verified", incident=incident_id, recovered=recovered)
         s.commit()
     return {"status": "approved", "incident_status": incident.status, "recovered": recovered}

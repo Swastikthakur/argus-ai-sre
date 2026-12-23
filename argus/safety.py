@@ -134,13 +134,10 @@ def inject(tenant: str, service: str, kind: str, duration: int, intensity: int =
     if not 1 <= duration <= 300 or not 1 <= intensity <= 3:
         raise HTTPException(422, "Fault limits: 1–300 seconds, intensity 1–3")
     with db.Session() as s:
-        workspace = s.get(db.Workspace, tenant)
-        if workspace.emergency:
+        workspace = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
+        if workspace is None or workspace.emergency:
             raise HTTPException(409, "Emergency stop is active")
-        if (
-            os.getenv("ARGUS_PUBLIC_DEMO") == "1"
-            and s.scalar(select(func.count()).select_from(db.Fault).where(db.Fault.tenant == tenant)) >= 10
-        ):
+        if os.getenv("ARGUS_PUBLIC_DEMO") == "1" and workspace.fault_reserved >= 10:
             raise HTTPException(429, "Workspace fault budget reached")
         recent = s.scalar(select(db.Fault).where(db.Fault.tenant == tenant, db.Fault.started > db.now() - 3))
         if recent:
@@ -155,6 +152,7 @@ def inject(tenant: str, service: str, kind: str, duration: int, intensity: int =
         ):
             raise HTTPException(409, "Service already has an active fault")
         fault = db.Fault(tenant=tenant, service=service, kind=kind, expires=db.now() + duration, intensity=intensity)
+        workspace.fault_reserved += 1
         s.add(fault)
         s.flush()
         if kind in ("faulty_deployment", "misconfigured_env"):
