@@ -50,4 +50,4 @@ resolved the incident, and recorded a verified postmortem and six trace groups.
 The cloud audit check initially exposed a floating-point timestamp round-trip
 mismatch; new audit records use an exactly representable whole-second timestamp
 and monotonically ordered per-tenant sequence. The old test chains were not
-rewritten. Reverification of the newly deployed timestamp fix is required.
+rewritten. On repeat against the fixed live deployment, Groq used 1,310 tokens, payments was identified correctly, recovery resolved the incident, postmortem verification passed, and all six HMAC-SHA256 audit records verified successfully. See [hosted verification results](live-hosted-results.json).

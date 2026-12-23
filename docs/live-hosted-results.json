@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-23",
+  "dashboard": "https://argus-ai-sre-kappa.vercel.app/",
+  "api": "https://argus-ai-sre-api.vercel.app/",
+  "verified_code_commit": "9fd054b7e6f200c7e4d02b8c37d47b3d97262fdb",
+  "mode": "embedded synthetic public sandbox",
+  "readiness": "ready",
+  "healthy_traffic": true,
+  "detected": true,
+  "root_component": "payments",
+  "provider": "groq",
+  "tokens": 1310,
+  "approval": "approved",
+  "incident_status": "resolved",
+  "recovered": true,
+  "verified_postmortem": true,
+  "audit": {
+    "valid": true,
+    "checked": 6,
+    "legacy_unsigned": 0,
+    "mode": "hmac-sha256"
+  },
+  "scope": "One controlled hosted lifecycle; no production SLA or general LLM accuracy claim."
+}
