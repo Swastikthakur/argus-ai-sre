@@ -1,0 +1,10 @@
+# Explicit private native Ollama relay opt-in; no endpoint or cloud-key override.
+services:
+  api:
+    environment:
+      ARGUS_PROVIDER: local_ollama
+      ARGUS_LOCAL_MODEL_RELAY_TOKEN: ${ARGUS_LOCAL_MODEL_RELAY_TOKEN:?required}
+  worker:
+    environment:
+      ARGUS_PROVIDER: local_ollama
+      ARGUS_LOCAL_MODEL_RELAY_TOKEN: ${ARGUS_LOCAL_MODEL_RELAY_TOKEN:?required}

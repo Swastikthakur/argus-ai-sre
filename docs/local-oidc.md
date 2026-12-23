@@ -277,3 +277,43 @@ independently generated TLS material, invalid/missing bootstrap configurations,
 and signed access-token MFA/type checks. Actual Keycloak boot, Mac Docker,
 browser MFA, identity recovery, approved TLS trust, Internet/private routing
 and real data access must still be verified on the authorized host.
+
+### Optional native Ollama relay (operator-owned Mac only)
+
+The default remains deterministic. The optional `--local-model` overlay requires
+a private enrolled local identity installation and a distinct 64-character
+hexadecimal relay bearer in the mode-0600 runtime environment file
+(`ARGUS_LOCAL_MODEL_RELAY_TOKEN`). Only the API and worker receive it; never
+commit this value. The operator must separately configure a local, TLS-authenticated,
+loopback-only relay at `https://host.lima.internal:11435/v1/chat/completions`,
+with a leaf signed by the dedicated local CA, fixed Qwen3.5 35B model, request/response
+size and time limits, serial inference and no cloud forwarding. The ARGUS transport
+uses only that exact endpoint and its dedicated CA. It rejects arbitrary model
+URLs, generic cloud keys, wrong model, streaming, redirects and oversized responses.
+The provided `scripts/local_model_relay.py --directory /private/relay` starts
+that restricted relay; the operator supplies `token`, `server.crt`, and
+`server.key` in that private directory. Generate the token locally with
+`openssl rand -hex 32`; protect token/key with mode 0600. Issue the leaf for
+`host.lima.internal` only from the approved local CA, without sharing the CA
+private key. Run native Ollama solely at `127.0.0.1:11434`, with cloud disabled,
+and download the reviewed exact model in advance. The relay unloads after each
+request, which trades a cold-start delay for lower idle memory use.
+Do not place the raw Ollama service on LAN or public interfaces. The dedicated
+Colima VM is a trusted host boundary: if its processes can reach the native raw
+Ollama endpoint, do not run untrusted workloads in that VM; this is not network
+segmentation suitable for multi-tenant hostile workloads. Existing AWS/Bitbucket
+observations remain deterministic; the local model does not override that privacy
+gate. The model proposes hypotheses only; existing evidence validation, fail-closed
+fallback and read-only controls remain authoritative.
+
+After separately verifying the relay and its TLS/bearer policy, and after owner MFA
+enrollment and bootstrap retirement, opt in with:
+
+```sh
+python3 scripts/private_compose.py --local-oidc --local-model --env-file /path/to/private.env check
+python3 scripts/private_compose.py --local-oidc --local-model --env-file /path/to/private.env up
+```
+
+Use the same flag for subsequent operations while the relay bearer is configured.
+To return to deterministic mode, remove the relay bearer from the private env file
+and start without `--local-model`; do not delete database volumes.

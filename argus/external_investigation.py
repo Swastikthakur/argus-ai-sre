@@ -330,14 +330,15 @@ def rank(state):
         return {**state, "usage": {"provider": "deterministic_aws_privacy", "tokens": 0, "live_hypotheses": 0}}
     if os.getenv("ARGUS_PROVIDER", "deterministic") == "deterministic":
         return {**state, "usage": {"provider": "deterministic_read_only", "tokens": 0, "live_hypotheses": 0}}
-    key = os.getenv("ARGUS_LLM_API_KEY")
+    local = os.getenv("ARGUS_PROVIDER") == "local_ollama"
+    key = os.getenv("ARGUS_LOCAL_MODEL_RELAY_TOKEN" if local else "ARGUS_LLM_API_KEY")
     if not key or not baseline:
         return {**state, "usage": {**fallback, "error": "Provider key or usable observations unavailable"}}
     if not reserve_provider():
         return {**state, "usage": {**fallback, "error": "Live AI budget reached"}}
     aliases, prompt = _model_prompt(state)
     body = {
-        "model": os.getenv("ARGUS_LLM_MODEL", "openai/gpt-oss-120b"),
+        "model": "qwen3.5:35b-a3b-q4_K_M" if local else os.getenv("ARGUS_LLM_MODEL", "openai/gpt-oss-120b"),
         "messages": [
             {
                 "role": "system",
@@ -408,14 +409,19 @@ def rank(state):
         body["reasoning_effort"] = "low"
     usage = fallback.copy()
     try:
-        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
-            response = client.post(
-                os.getenv("ARGUS_LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
-                headers={"Authorization": "Bearer " + key},
-                json=body,
-            )
-            response.raise_for_status()
-            data = response.json()
+        if local:
+            from argus.local_model import complete
+
+            data = complete(body)
+        else:
+            with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
+                response = client.post(
+                    os.getenv("ARGUS_LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
+                    headers={"Authorization": "Bearer " + key},
+                    json=body,
+                )
+                response.raise_for_status()
+                data = response.json()
         usage["tokens"] = data.get("usage", {}).get("total_tokens", 0)
         result = ModelResult.model_validate_json(data["choices"][0]["message"]["content"])
         rejected = {}

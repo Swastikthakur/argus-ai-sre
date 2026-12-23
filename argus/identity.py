@@ -132,6 +132,10 @@ def assert_production_config():
     if len(audit) < 32 or audit == internal or audit in {"local-development-only", "local-compose-isolated-demo-key"}:
         raise RuntimeError("Production requires a separate audit signing secret")
     configuration()
+    if os.getenv("ARGUS_PROVIDER") == "local_ollama":
+        from argus.local_model import configuration as local_model_configuration
+
+        local_model_configuration()
     if os.getenv("ARGUS_OIDC_CA_FILE"):
         # Fail before serving user requests if the configured trust is unreadable.
         oidc_tls_context()
