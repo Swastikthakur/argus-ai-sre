@@ -24,6 +24,7 @@ jobs:
         run: |
           python scripts/prepare_local_argus.py prepare "$RUNNER_TEMP/local-oidc" --https-port ${{ matrix.port }}
           python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" config
+          python scripts/private_compose.py --local-oidc --restricted-metrics --env-file "$RUNNER_TEMP/local-oidc/private.env" config
       - name: Boot only the private IdP and verify actual HTTPS discovery
         run: |
           python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" bootstrap

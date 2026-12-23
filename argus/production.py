@@ -13,11 +13,12 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 
 from argus import db
 from argus.aws_metrics import validate_cloudwatch
+from argus import restricted_metrics
 
 NAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$")
 REDACT = [
@@ -144,6 +145,8 @@ def ensure_configured():
 
 def install_policy(tenant, body: PolicyInput):
     ensure_configured()
+    if restricted_metrics.enabled():
+        raise HTTPException(403, "Persistent SLO incidents disabled in restricted metrics mode")
     with db.Session() as s:
         s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
         row = s.scalar(
@@ -361,14 +364,23 @@ def evaluate_baseline(s, policy):
     return []
 
 
-def ingest(tenant, batch: Batch):
+def ingest(tenant, batch: Batch, authorization=None):
     ensure_configured()
+    restricted = restricted_metrics.enabled()
+    if restricted:
+        restricted_metrics.validate_batch(batch)
     accepted = 0
     duplicates = 0
     incidents = []
     with db.Session() as s:
         # Serialize policy evaluation and alert creation per workspace.
-        s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
+        workspace = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
+        if restricted:
+            if workspace is None or workspace.emergency or restricted_metrics.disconnected(s, tenant):
+                raise HTTPException(403, "Restricted workspace disconnected or paused")
+            restricted_metrics.active_connector(s, tenant, authorization)
+            if any(row.observed < restricted_metrics.cutoff(s, tenant) for row in batch.signals):
+                raise HTTPException(422, "Observation outside restricted retention window")
         touched = set()
         for observation in batch.signals:
             payload = redact(observation.payload)
@@ -390,6 +402,9 @@ def ingest(tenant, batch: Batch):
                 duplicates += 1
                 continue
             accepted += 1
+            if restricted:
+                # Store only the validated source row. No inventory copy, incident, checkpoint or model.
+                continue
             touched.add((observation.namespace, observation.service))
             service = s.scalar(
                 select(db.MonitoredService)
@@ -457,6 +472,8 @@ def ingest(tenant, batch: Batch):
 
 def sweep(tenant=None):
     """Worker invokes continuously; no new outage when a maintenance window applies."""
+    if restricted_metrics.enabled():
+        return []
     now = db.now()
     opened = []
     with db.Session() as s:
@@ -514,6 +531,36 @@ def sweep(tenant=None):
 
 def inventory(tenant):
     with db.Session() as s:
+        if restricted_metrics.enabled():
+            if restricted_metrics.disconnected(s, tenant):
+                return []
+            latest = (
+                select(
+                    db.ExternalSignal.id.label("rid"),
+                    func.row_number()
+                    .over(
+                        partition_by=(db.ExternalSignal.namespace, db.ExternalSignal.service),
+                        order_by=(db.ExternalSignal.observed.desc(), db.ExternalSignal.id.desc()),
+                    )
+                    .label("rn"),
+                )
+                .where(
+                    db.ExternalSignal.tenant == tenant,
+                    db.ExternalSignal.kind == "inventory",
+                    db.ExternalSignal.observed >= restricted_metrics.cutoff(s, tenant),
+                )
+                .subquery()
+            )
+            rows = s.scalars(
+                select(db.ExternalSignal)
+                .join(latest, db.ExternalSignal.id == latest.c.rid)
+                .where(latest.c.rn == 1)
+                .limit(500)
+            )
+            return [
+                {"namespace": r.namespace, "service": r.service, "last_seen": r.observed, "metadata": r.payload}
+                for r in rows
+            ]
         return [
             {"namespace": r.namespace, "service": r.name, "last_seen": r.last_seen, "metadata": r.metadata_json}
             for r in s.scalars(select(db.MonitoredService).where(db.MonitoredService.tenant == tenant).limit(500))
@@ -523,6 +570,10 @@ def inventory(tenant):
 def signal_list(tenant, namespace=None, service=None):
     with db.Session() as s:
         q = select(db.ExternalSignal).where(db.ExternalSignal.tenant == tenant)
+        if restricted_metrics.enabled():
+            if restricted_metrics.disconnected(s, tenant):
+                return []
+            q = q.where(db.ExternalSignal.observed >= restricted_metrics.cutoff(s, tenant))
         if namespace:
             q = q.where(db.ExternalSignal.namespace == namespace)
         if service:

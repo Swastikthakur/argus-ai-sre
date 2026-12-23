@@ -7,6 +7,9 @@ credentials remain local; outbound ARGUS signals contain configured aliases and 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 import json
 import time
@@ -331,6 +334,60 @@ def require_private_control(sender):
     info = response.json()
     if info.get("public") is not False or info.get("production") is not True:
         raise ValueError("AWS telemetry requires a private production control plane")
+    return info
+
+
+class RestrictedPollContract(BaseModel):
+    """Owner-local authorization for an exact config and a single bounded poll."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    region: str
+    resources: int = Field(ge=1, le=MAX_RESOURCES)
+    alarms: int = Field(ge=0, le=30)
+    poll_interval_seconds: int = Field(ge=POLL_SECONDS, le=MAX_STATISTICS_POLL_SECONDS)
+    max_calls_per_poll: int = Field(ge=1, le=MAX_STATISTICS_REQUESTS)
+    max_attempts_31_days: int = Field(ge=1, le=MAX_STATISTICS_ATTEMPTS_31D)
+
+
+def validate_restricted_poll(config, config_bytes, contract, *, watch):
+    from argus import restricted_metrics as rm
+
+    if watch:
+        raise ValueError("Restricted continuous polling disabled; one authorized poll only")
+    calls = config.statistics_request_count()
+    if (
+        config.retrieval_mode != "get_metric_statistics"
+        or config.namespace != rm.NAMESPACE
+        or not all(rm.RESOURCE.fullmatch(r.alias) for r in config.resources)
+        or not all(rm.ALARM.fullmatch(a.alias) for a in config.alarms)
+        or hashlib.sha256(config_bytes).hexdigest() != contract.config_sha256
+        or config.region != contract.region
+        or len(config.resources) != contract.resources
+        or len(config.alarms) != contract.alarms
+        or config.poll_interval_seconds() != contract.poll_interval_seconds
+        or calls > contract.max_calls_per_poll
+        or maximum_attempts_31d(calls, config.poll_interval_seconds()) > contract.max_attempts_31_days
+    ):
+        raise ValueError("Restricted configuration does not meet approved poll contract")
+
+
+def private_bytes(path):
+    mode = path.lstat()
+    if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
+        raise ValueError("Restricted input must be a regular owner-only file")
+    return path.read_bytes()
+
+
+def consume_contract(path, contract_bytes):
+    """Make rerunning the same local approval file fail before any AWS request."""
+    marker = path.parent / (".argus-poll-used-" + hashlib.sha256(contract_bytes).hexdigest())
+    fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, b"Reserved before AWS client creation. No result implied.\n")
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def run_once(config, cloudwatch, sender):
@@ -384,9 +441,11 @@ def main():
     parser.add_argument(
         "--watch", action="store_true", help="Poll at the configured interval (default 120 seconds); requires --live"
     )
+    parser.add_argument("--approved-contract", type=Path, help="Owner-only exact restricted poll approval file")
     args = parser.parse_args()
     try:
-        config = Config.model_validate_json(args.config.read_text())
+        config_bytes = args.config.read_bytes()
+        config = Config.model_validate_json(config_bytes)
     except Exception as exc:
         raise SystemExit("Invalid local AWS metric config: " + type(exc).__name__) from None
     if not args.live:
@@ -423,7 +482,17 @@ def main():
     if not sender.managed:
         raise SystemExit("A managed connector and authenticated private control plane are required")
     sender.authorization()
-    require_private_control(sender)
+    info = require_private_control(sender)
+    if info.get("restricted_metrics_only") is True:
+        try:
+            if args.approved_contract is None or private_bytes(args.config) != config_bytes:
+                raise ValueError("Private approved contract and config required")
+            contract_bytes = private_bytes(args.approved_contract)
+            contract = RestrictedPollContract.model_validate_json(contract_bytes)
+            validate_restricted_poll(config, config_bytes, contract, watch=args.watch)
+            consume_contract(args.approved_contract, contract_bytes)
+        except Exception:
+            raise SystemExit("Restricted poll not approved; no AWS client created") from None
     # Standard AWS credential chain; role-based temporary credentials are recommended.
     client = boto3.client(
         "cloudwatch",
@@ -435,7 +504,9 @@ def main():
         ),
     )
     while True:
-        require_private_control(sender)
+        current = require_private_control(sender)
+        if current.get("restricted_metrics_only") is True and info.get("restricted_metrics_only") is not True:
+            raise SystemExit("Control plane changed to restricted mode; no poll started")
         print(json.dumps(run_once(config, client, sender)), flush=True)
         if not args.watch:
             break

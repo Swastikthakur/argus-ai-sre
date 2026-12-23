@@ -506,3 +506,54 @@ def test_wait_stops_if_control_plane_is_no_longer_private(statistics_config, mon
     with pytest.raises(ValueError, match="private required"):
         aws_cloudwatch.wait_between_polls(config, Sender())
     assert sleeps == [120]
+
+
+def test_restricted_poll_contract_is_exact_and_one_shot(statistics_config):
+    import hashlib
+    from connectors.aws_cloudwatch import RestrictedPollContract, validate_restricted_poll, maximum_attempts_31d
+
+    data = statistics_config.model_dump()
+    data["namespace"] = "metrics-pilot"
+    mapping = {}
+    for index, resource in enumerate(data["resources"], 1):
+        mapping[resource["alias"]] = f"resource-{index:02}"
+        resource["alias"] = mapping[resource["alias"]]
+    for index, alarm in enumerate(data["alarms"], 1):
+        alarm["alias"] = f"alarm-{index:02}"
+        alarm["service"] = mapping[alarm["service"]]
+    config = Config.model_validate(data)
+    raw = config.model_dump_json().encode()
+    calls = config.statistics_request_count()
+    contract = RestrictedPollContract(
+        config_sha256=hashlib.sha256(raw).hexdigest(),
+        region=config.region,
+        resources=len(config.resources),
+        alarms=len(config.alarms),
+        poll_interval_seconds=config.poll_interval_seconds(),
+        max_calls_per_poll=calls,
+        max_attempts_31_days=maximum_attempts_31d(calls, config.poll_interval_seconds()),
+    )
+    validate_restricted_poll(config, raw, contract, watch=False)
+    with pytest.raises(ValueError):
+        validate_restricted_poll(config, raw, contract, watch=True)
+    with pytest.raises(ValueError):
+        validate_restricted_poll(config, raw + b" ", contract, watch=False)
+    with pytest.raises(ValueError):
+        validate_restricted_poll(
+            config, raw, contract.model_copy(update={"max_calls_per_poll": calls - 1}), watch=False
+        )
+    with pytest.raises(ValueError):
+        validate_restricted_poll(
+            config.model_copy(update={"retrieval_mode": "get_metric_data"}), raw, contract, watch=False
+        )
+
+
+def test_restricted_approval_cannot_be_reused_in_same_private_directory(tmp_path):
+    from connectors.aws_cloudwatch import consume_contract
+
+    path = tmp_path / "contract.json"
+    raw = b"synthetic one-shot authorization"
+    consume_contract(path, raw)
+    with pytest.raises(FileExistsError):
+        consume_contract(path, raw)
+    assert len(list(tmp_path.glob(".argus-poll-used-*"))) == 1

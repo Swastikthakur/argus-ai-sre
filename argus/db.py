@@ -269,6 +269,10 @@ def audit_digest(tenant, sequence, previous, event_name, payload, created):
 
 
 def record_audit(session, tenant: str, event_name: str, **payload):
+    if os.getenv("ARGUS_RESTRICTED_METRICS_ONLY") == "1":
+        from argus.restricted_metrics import safe_audit_payload
+
+        payload = safe_audit_payload(payload)
     session.flush()
     head = session.scalar(select(AuditHead).where(AuditHead.tenant == tenant).with_for_update())
     if head is None:

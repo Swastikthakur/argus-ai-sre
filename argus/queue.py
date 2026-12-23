@@ -89,6 +89,9 @@ def recover_stale(limit=5):
 
 def worker():
     db.init_db()
+    from argus.restricted_metrics import assert_clean
+
+    assert_clean()
     delay = 3
     last_housekeeping = 0.0
     while True:
