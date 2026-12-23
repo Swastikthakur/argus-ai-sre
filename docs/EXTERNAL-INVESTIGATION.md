@@ -30,3 +30,7 @@ The five replay cases use realistic fabricated telemetry with no origin/root lab
 ### Actual external replay result (five cases)
 
 The configured Groq GPT-OSS provider returned grounded hypotheses in **5/5** replay cases; all citations resolved, all five retained uncertainty, and all five excluded post-failure deployments from causal evidence. The first-ranked service matched the expected service in **1/4** scored cases (the ambiguous case is unscored). This is an important limitation: valid citations do not mean a model's ranking is reliable. Operator verification remains mandatory. See the [raw results](external-live-results.json).
+
+### Evidence-ranked follow-up replay
+
+The follow-up implementation preserves the provider's first suggestion separately, while ranking competing hypotheses by observed direct failure and parent/child correlation rather than model self-confidence. On a fresh live replay of the same five cases, all **5/5** returned grounded proposals; the raw model's first service matched **3/4** scored scenarios, and evidence-ranked first service matched **4/4**. All citation validity and uncertainty checks passed. This limited, reused replay is not an independent holdout benchmark, and no model suggestion is a confirmed causal mechanism. See [the follow-up raw result](external-live-reranked-results.json).

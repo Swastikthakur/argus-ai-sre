@@ -14,7 +14,7 @@ jobs:
       - run: pip install -e '.[dev,observability]'
       - run: ruff check argus packages tests
       - run: mypy --ignore-missing-imports argus/safety.py argus/api.py packages/agents/investigate.py
-      - run: pytest -q --cov=argus --cov=packages --cov-report=term
+      - run: python -m pytest -q --cov=argus --cov=packages --cov-report=term
       - run: python scripts/secret_scan.py
       - run: pip install pip-audit && pip-audit
   frontend:

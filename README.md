@@ -15,15 +15,15 @@ ARGUS separates its public synthetic laboratory from an installable enterprise c
 - **External investigation:** [grounding, evaluation and checkpointing](docs/EXTERNAL-INVESTIGATION.md).
 - **Public sandbox:** real synthetic workload, bounded LangGraph investigation and approval-gated synthetic restoration. No real payments, notifications or arbitrary shell commands.
 
-A disposable Kubernetes staging run [passed](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51324089274): real Kubernetes and Prometheus discovery, 70 observed HTTP 503s, automatic deterministic investigation, a separate approval-gated Deployment restart, 12 fresh HTTP 200s and 19 verified signed audit events. The historical SLO alert correctly remained uncertain rather than being declared cleared. [Raw staging evidence](docs/staging-actual-results.json). This run used non-production test identities; a strengthened production-mode OIDC fixture is included for the next CI run.
+A disposable Kubernetes staging run [passed](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51324089274): real Kubernetes and Prometheus discovery, 70 observed HTTP 503s, automatic deterministic investigation, a separate approval-gated Deployment restart, 12 fresh HTTP 200s and 19 verified signed audit events. The historical SLO alert correctly remained uncertain rather than being declared cleared. [Raw staging evidence](docs/staging-actual-results.json). A second actual run in production mode [also passed](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51325079251), verifying real HTTPS JWKS, signed OIDC tokens, subject-bound invitation and separate operator/approver roles; 70 HTTP failures, 12 fresh successful requests and 21 valid audit events. [Production-mode staging evidence](docs/staging-oidc-actual-results.json). External incident investigation in Kind used deterministic ranking because the optional CI model key was not configured; separately, the [five live LLM replays](docs/external-live-reranked-results.json) returned grounded hypotheses in all five.
 
 <div align="center">
   <img src="docs/captures/01-landing.jpg" width="850" alt="ARGUS real laboratory landing page"/>
   <br/>
   <a href="docs/captures/walkthrough.mp4"><strong>▶ Watch the actual incident workflow recording</strong></a>
-  · <a href="https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51312184442">Verified distributed CI</a>
+  · <a href="https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51325079251">Verified distributed CI</a>
   <br/>
-  <sub>Real browser recording from CI, slowed 3× for readability; no simulated screenshots.</sub>
+  <sub>Full real browser recording from passing distributed CI, slowed 5× to 36 seconds for readability; no synthetic screenshots.</sub>
 </div>
 
 | Evidence-backed investigation | Approval-gated remediation |

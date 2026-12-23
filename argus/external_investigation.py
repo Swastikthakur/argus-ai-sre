@@ -349,7 +349,7 @@ def rank(state):
                     "requires a same-service optional_pre_failure_deployment citation. Do not cite deployments that "
                     "follow failure. Cause should be one tentative mechanism based on those signals, at most 180 "
                     "characters. Never claim certainty, or request actions, tools or credentials. "
-                    "Confidence is tentative or insufficient evidence."
+                    "Confidence is tentative or insufficient evidence. List the most strongly supported causal candidate first; a failing caller may be a symptom of a failing child span. Do not prioritize the alert target solely because it triggered the incident."
                 ),
             },
             {"role": "user", "content": json.dumps(prompt)},
@@ -421,6 +421,12 @@ def rank(state):
             return {**state, "usage": {**usage, "error": "No grounded model hypotheses", "rejections": rejected}}
         # Distinguish model proposals from deterministic alternatives rather than silently replacing them.
         combined = accepted + [h for h in baseline if h["service"] not in {x["service"] for x in accepted}]
+        # Independent corroboration ranks the suggestions, not the model's self-confidence.
+        # Failed parent/child links carry more direct evidence than an isolated caller error.
+        baseline_order = {}
+        for i, hypothesis in enumerate(baseline):
+            baseline_order.setdefault(hypothesis["service"], i)
+        combined.sort(key=lambda h: baseline_order.get(h["service"], len(baseline_order)))
         return {
             **state,
             "hypotheses": combined[:3],
@@ -429,6 +435,8 @@ def rank(state):
                 "model": body["model"],
                 "tokens": usage["tokens"],
                 "live_hypotheses": len(accepted),
+                "raw_model_first_service": accepted[0]["service"],
+                "rank_strategy": "observed_evidence_corroboration",
                 "rejections": rejected,
                 "estimated_cost": None,
             },

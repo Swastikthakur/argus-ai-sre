@@ -251,3 +251,25 @@ def test_strict_provider_schema_and_grounding_rules(monkeypatch):
         assert reverse["d1"] not in fields["supporting_evidence"]["items"]["enum"]
         assert fields["contradictory_evidence"]["items"]["enum"] == [reverse["w2"]]
         assert result["usage"]["rejections"] == {"deployment_after_failure": 1}
+
+
+def test_evidence_rank_preserves_live_raw_order(monkeypatch):
+    state = investigator.correlate({"service": "checkout", "detected": 1000, "evidence": cases()[0][3]})
+    aliases, _ = investigator._model_prompt(state)
+    ids = {r["id"]: short for short, r in aliases.items()}
+    monkeypatch.setenv("ARGUS_PROVIDER", "groq")
+    monkeypatch.setenv("ARGUS_LLM_API_KEY", "test-only")
+    monkeypatch.delenv("ARGUS_PUBLIC_DEMO", raising=False)
+    payload = {"hypotheses": [
+        {"service": "checkout", "cause": "Caller error", "supporting_evidence": [ids["t1"]],
+         "contradictory_evidence": [], "confidence": "tentative"},
+        {"service": "inventory", "cause": "Downstream timeout", "supporting_evidence": [ids["t2"]],
+         "contradictory_evidence": [], "confidence": "tentative"},
+    ]}
+    response = {"choices": [{"message": {"content": json.dumps(payload)}}], "usage": {"total_tokens": 123}}
+    with patch("httpx.Client.post", return_value=FakeResponse(response)):
+        result = investigator.rank(state)
+    assert result["usage"]["raw_model_first_service"] == "checkout"
+    assert result["hypotheses"][0]["service"] == "inventory"
+    assert result["hypotheses"][0]["basis"] == "live_model"
+    assert result["usage"]["rank_strategy"] == "observed_evidence_corroboration"

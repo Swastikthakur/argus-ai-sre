@@ -8,3 +8,13 @@
 - Not implemented: automated code patch generation and PR creation; production write permissions; complete durable LangGraph external checkpointing; production incident SLAs, cost estimates without pricing data. No v1 release until those claims can be verified.
 
 - Implemented and locally tested: authenticated read-only connector ingestion, multiwindow SLO policies, robust dynamic baseline, deduplication, maintenance, missing telemetry, and tenant-scoped external investigations. Actual company cluster deployment and independent operational validation remain unverified.
+
+## Enterprise extension
+
+The new self-hosted control plane adds OIDC-backed organizations and memberships,
+managed outbound connectors, external incident checkpoints and grounded live
+hypotheses, operator/approver-separated staging remediation, and independently
+corroborated application recovery. See [installation](self-hosted.md),
+[staging evidence](staging-actual-results.json) and [release gates](RELEASE-GATES.md).
+The public laboratory remains separate and cannot access enterprise telemetry or
+stage actions. No actual customer production deployment is claimed.

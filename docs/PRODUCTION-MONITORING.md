@@ -29,3 +29,8 @@ The public laboratory intentionally disables external ingestion.
 Production deployment requires independent approval of credentials, TLS,
 network policies, retention, authentication, staging tests and operational
 runbooks. Configuration and unit tests do not constitute a company pilot.
+
+Managed connector registration and monitoring integrations are now documented in
+[the enterprise installation guide](self-hosted.md). The separate optional
+staging action connector is deliberately not covered by the read-only observer's
+permissions and requires explicit enrollment and separate approval.

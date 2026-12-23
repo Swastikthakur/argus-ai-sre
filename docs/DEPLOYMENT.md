@@ -40,3 +40,7 @@ backup and `alembic -c infrastructure/alembic.ini upgrade head` before restartin
   telemetry and a bounded Groq daily quota, not a live distributed Kubernetes
   installation. When the model fails validation or the daily quota is reached,
   grounded deterministic investigation remains available.
+
+For the enterprise Helm installation and outbound customer connector, use the
+[new self-hosted installation guide](self-hosted.md). The public demonstration
+is not a customer data plane and does not accept corporate tokens.
