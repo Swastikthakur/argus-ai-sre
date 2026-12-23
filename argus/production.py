@@ -60,7 +60,11 @@ def redact(value, depth=0):
         return "[TRUNCATED]"
     if isinstance(value, dict):
         return {
-            str(k)[:80]: ("[REDACTED]" if re.sub(r"[^a-z0-9]", "", str(k).lower()) in SENSITIVE_NORMALIZED else redact(v, depth + 1))
+            str(k)[:80]: (
+                "[REDACTED]"
+                if re.sub(r"[^a-z0-9]", "", str(k).lower()) in SENSITIVE_NORMALIZED
+                else redact(v, depth + 1)
+            )
             for k, v in list(value.items())[:40]
         }
     if isinstance(value, list):
@@ -95,7 +99,9 @@ class PolicyInput(Identity):
 
 class Signal(Identity):
     external_id: str = Field(min_length=4, max_length=128)
-    source: Literal["kubernetes", "prometheus", "alertmanager", "loki", "opentelemetry", "github", "cloudwatch"]
+    source: Literal[
+        "kubernetes", "prometheus", "alertmanager", "loki", "opentelemetry", "github", "cloudwatch", "ecs", "bitbucket"
+    ]
     kind: Literal["inventory", "window", "log", "trace", "deployment", "alert"]
     observed: float
     payload: dict = Field(default_factory=dict)
@@ -104,6 +110,13 @@ class Signal(Identity):
     def validate_window(self):
         if self.source == "cloudwatch" and not validate_cloudwatch(self.kind, self.payload, NAME):
             raise ValueError("Invalid CloudWatch observation")
+        if self.source in ("ecs", "bitbucket") and (
+            self.kind != "deployment"
+            or set(self.payload) != {"event", "status"}
+            or self.payload.get("event") != "deployment_attempt"
+            or self.payload.get("status") not in ("in_progress", "completed", "failed", "stopped", "pending")
+        ):
+            raise ValueError("Invalid private deployment event")
         if self.kind == "window":
             if self.payload.get("window") not in ("5m", "30m", "1h", "6h"):
                 raise ValueError("Unsupported SLO window")

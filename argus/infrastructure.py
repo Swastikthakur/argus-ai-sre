@@ -18,7 +18,18 @@ from argus.safety import actor, connector_actor, digest, operator
 router = APIRouter(prefix="/v1/infrastructure", dependencies=[Depends(ensure_configured)])
 TOKEN_TTL = 30 * 86400
 HEARTBEAT_TIMEOUT = 180
-Integration = Literal["kubernetes", "prometheus", "loki", "github", "alertmanager", "opentelemetry", "ingest", "cloudwatch"]
+Integration = Literal[
+    "kubernetes",
+    "prometheus",
+    "loki",
+    "github",
+    "alertmanager",
+    "opentelemetry",
+    "ingest",
+    "cloudwatch",
+    "ecs",
+    "bitbucket",
+]
 Health = Literal["healthy", "degraded", "disabled"]
 
 
@@ -30,7 +41,7 @@ class ConnectorInput(BaseModel):
 
 class Heartbeat(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    integrations: dict[Integration, Health] = Field(max_length=8)
+    integrations: dict[Integration, Health] = Field(max_length=10)
     discovered_services: int = Field(ge=0, le=10000)
 
 

@@ -171,7 +171,7 @@ def correlate(state):
                         score + 0.5,
                         {
                             "service": service,
-                            "cause": "Recent deployment preceded degradation; causality unproven",
+                            "cause": "Recent deployment or attempt preceded degradation; causality unproven",
                             "supporting_evidence": [row["id"]] + direct[:11],
                             "contradictory_evidence": counters[:12],
                             "confidence": "tentative",
@@ -326,7 +326,7 @@ def rank(state):
     baseline = state["hypotheses"]
     fallback = {"provider": "deterministic_fallback", "tokens": 0, "live_hypotheses": 0}
     # AWS customer observations never leave the private control plane for model ranking.
-    if any(r.get("source") == "cloudwatch" for r in state.get("evidence", [])):
+    if any(r.get("source") in ("cloudwatch", "ecs", "bitbucket") for r in state.get("evidence", [])):
         return {**state, "usage": {"provider": "deterministic_aws_privacy", "tokens": 0, "live_hypotheses": 0}}
     if os.getenv("ARGUS_PROVIDER", "deterministic") == "deterministic":
         return {**state, "usage": {"provider": "deterministic_read_only", "tokens": 0, "live_hypotheses": 0}}
