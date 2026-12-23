@@ -1,6 +1,6 @@
 """Customer-side, metadata-only AWS telemetry exporter. No live calls without --live.
 
-Uses only two AWS operations, GetMetricData and DescribeAlarms. Resource IDs and
+Uses either GetMetricData or bounded GetMetricStatistics, plus optional DescribeAlarms. Resource IDs and
 credentials remain local; outbound ARGUS signals contain configured aliases and numbers.
 """
 
@@ -23,6 +23,22 @@ PERIOD = 60
 WINDOWS = {"5m": 5, "30m": 30, "1h": 60, "6h": 360}
 MAX_RESOURCES = 20
 MAX_QUERIES = 80
+MAX_STATISTICS_REQUESTS = MAX_QUERIES
+POLL_SECONDS = 120
+MAX_STATISTICS_POLL_SECONDS = 3600
+BUDGET_WINDOW_SECONDS = 31 * 24 * 60 * 60
+MAX_STATISTICS_ATTEMPTS_31D = 267_840
+
+
+def maximum_attempts_31d(requests: int, interval: int) -> int:
+    if type(interval) is not int or not POLL_SECONDS <= interval <= MAX_STATISTICS_POLL_SECONDS:
+        raise ValueError("Statistics poll interval must be between 120 and 3600 seconds")
+    return ((BUDGET_WINDOW_SECONDS + interval - 1) // interval) * requests
+
+
+def validate_statistics_budget(requests: int, interval: int) -> None:
+    if requests > MAX_STATISTICS_REQUESTS or maximum_attempts_31d(requests, interval) > MAX_STATISTICS_ATTEMPTS_31D:
+        raise ValueError("GetMetricStatistics request budget exceeded")
 
 
 class Resource(BaseModel):
@@ -51,6 +67,10 @@ class Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
     namespace: str = Field(pattern=NAME.pattern)
     region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]$")
+    retrieval_mode: Literal["get_metric_data", "get_metric_statistics"] = "get_metric_data"
+    statistics_poll_interval_seconds: int = Field(
+        default=POLL_SECONDS, ge=POLL_SECONDS, le=MAX_STATISTICS_POLL_SECONDS, strict=True
+    )
     resources: list[Resource] = Field(min_length=1, max_length=MAX_RESOURCES)
     alarms: list[Alarm] = Field(default_factory=list, max_length=30)
 
@@ -73,7 +93,17 @@ class Config(BaseModel):
             raise ValueError("Alarm names and aliases must be unique")
         if any(a.service not in {r.alias for r in self.resources} for a in self.alarms):
             raise ValueError("Alarm must map to an existing resource alias")
+        if self.retrieval_mode == "get_metric_statistics":
+            validate_statistics_budget(self.statistics_request_count(), self.statistics_poll_interval_seconds)
         return self
+
+    def poll_interval_seconds(self):
+        # Legacy batching retains the original two-minute interval.
+        return self.statistics_poll_interval_seconds if self.retrieval_mode == "get_metric_statistics" else POLL_SECONDS
+
+    def statistics_request_count(self):
+        # Each metric/statistic pair requires a separate call; alarms add one call.
+        return sum(len(METRICS[r.kind]) for r in self.resources) + bool(self.alarms)
 
 
 def make_signal(namespace, service, kind, observed, payload, *key):
@@ -115,23 +145,74 @@ def metric_queries(config):
     return queries, mapping
 
 
-def collect(config: Config, cloudwatch, now=None):
-    """Return bounded signals and a degraded status if inputs are partial/missing.
+def metric_statistics(config, cloudwatch, start, end, queries):
+    """Retrieve one-minute statistics without batching, retrying or paginating.
 
-    GetMetricData is one intentionally capped call; pagination/partial results
-    fail closed rather than silently turning missing error counts into zero.
-    A two-minute lag avoids treating the newest incomplete minute as complete.
+    Each configured metric is queried exactly once. Responses are normalized into
+    the same timestamp/value representation as GetMetricData for identical
+    completeness, sum and percentile validation.
+    """
+    # Re-check at the network boundary, even if the model was mutated after validation.
+    validate_statistics_budget(len(queries) + bool(config.alarms), config.statistics_poll_interval_seconds)
+    results = []
+    for query in queries:
+        spec = query["MetricStat"]
+        statistic = spec["Stat"]
+        extended = statistic.startswith("p")
+        params = {
+            **spec["Metric"],
+            "Period": spec["Period"],
+            "StartTime": start,
+            "EndTime": end,
+            ("ExtendedStatistics" if extended else "Statistics"): [statistic],
+        }
+        try:
+            response = cloudwatch.get_metric_statistics(**params)
+            datapoints = response.get("Datapoints", [])
+            # A disallowed or malformed response invalidates the whole metric.
+            if not isinstance(datapoints, list) or len(datapoints) > 360 or response.get("NextToken"):
+                raise ValueError("Unexpected statistics response")
+            points = [
+                (p.get("Timestamp"), p.get("ExtendedStatistics", {}).get(statistic) if extended else p.get(statistic))
+                for p in datapoints
+            ]
+            results.append(
+                {
+                    "Id": query["Id"],
+                    "StatusCode": "Complete",
+                    "Timestamps": [p[0] for p in points],
+                    "Values": [p[1] for p in points],
+                }
+            )
+        except Exception:
+            # Avoid repeatedly calling AWS after an authorization/throttling or
+            # malformed-response failure. Remaining metrics are unknown.
+            results.append({"Id": query["Id"], "StatusCode": "InternalError"})
+            break
+    return {"MetricDataResults": results}
+
+
+def collect(config: Config, cloudwatch, now=None):
+    """Return bounded signals and degraded status if inputs are partial/missing.
+
+    GetMetricData uses one capped batch; GetMetricStatistics uses one bounded
+    read per configured metric. A two-minute lag avoids treating the newest
+    incomplete minute as complete.
     """
     now = time.time() if now is None else now
     end = datetime.fromtimestamp((int(now) // PERIOD - 2) * PERIOD, timezone.utc)
     start = end - timedelta(hours=6)
     queries, mapping = metric_queries(config)
-    result = cloudwatch.get_metric_data(
-        MetricDataQueries=queries,
-        StartTime=start,
-        EndTime=end,
-        ScanBy="TimestampAscending",
-        MaxDatapoints=MAX_QUERIES * 360,
+    result = (
+        metric_statistics(config, cloudwatch, start, end, queries)
+        if config.retrieval_mode == "get_metric_statistics"
+        else cloudwatch.get_metric_data(
+            MetricDataQueries=queries,
+            StartTime=start,
+            EndTime=end,
+            ScanBy="TimestampAscending",
+            MaxDatapoints=MAX_QUERIES * 360,
+        )
     )
     series = {}
     seen_queries = set()
@@ -165,6 +246,7 @@ def collect(config: Config, cloudwatch, now=None):
             points[t] = value
         if valid:
             series[qid] = points
+    degraded |= set(series) != set(mapping)
     by_metric = {mapping[qid]: points for qid, points in series.items()}
     observations = []
     et = int(end.timestamp())
@@ -205,7 +287,11 @@ def collect(config: Config, cloudwatch, now=None):
                             window,
                         )
                     )
-    if config.alarms:
+    if config.alarms and (
+        config.retrieval_mode != "get_metric_statistics"
+        or len(result.get("MetricDataResults", [])) == len(queries)
+        and all(item.get("StatusCode") == "Complete" for item in result["MetricDataResults"])
+    ):
         response = cloudwatch.describe_alarms(
             AlarmNames=[a.name for a in config.alarms], AlarmTypes=["MetricAlarm", "CompositeAlarm"]
         )
@@ -272,13 +358,32 @@ def run_once(config, cloudwatch, sender):
     }
 
 
+def wait_between_polls(config, sender):
+    """Keep the control-plane connection alive without changing source health or calling AWS."""
+    remaining = config.poll_interval_seconds()
+    while remaining > POLL_SECONDS:
+        time.sleep(POLL_SECONDS)
+        remaining -= POLL_SECONDS
+        # A changed control-plane mode must fail closed before sending anything.
+        require_private_control(sender)
+        try:
+            # Report exactly the most recent poll's status, including degraded/missing.
+            sender.heartbeat()
+        except Exception:
+            # No response body, credential or private error text is printed.
+            pass
+    time.sleep(remaining)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument(
         "--live", action="store_true", help="Make authorized read-only AWS API calls (may incur charges)"
     )
-    parser.add_argument("--watch", action="store_true", help="Poll no faster than every 120 seconds; requires --live")
+    parser.add_argument(
+        "--watch", action="store_true", help="Poll at the configured interval (default 120 seconds); requires --live"
+    )
     args = parser.parse_args()
     try:
         config = Config.model_validate_json(args.config.read_text())
@@ -293,6 +398,19 @@ def main():
                     "mode": "dry_validation_only",
                     "resources": len(config.resources),
                     "metric_queries": len(metric_queries(config)[0]),
+                    "retrieval_mode": config.retrieval_mode,
+                    "max_cloudwatch_api_calls_per_poll": (
+                        config.statistics_request_count()
+                        if config.retrieval_mode == "get_metric_statistics"
+                        else 2 * (1 + bool(config.alarms))
+                    ),
+                    "poll_interval_seconds": config.poll_interval_seconds(),
+                    "max_cloudwatch_api_attempts_31_days": maximum_attempts_31d(
+                        config.statistics_request_count()
+                        if config.retrieval_mode == "get_metric_statistics"
+                        else 2 * (1 + bool(config.alarms)),
+                        config.poll_interval_seconds(),
+                    ),
                     "alarms": len(config.alarms),
                 }
             )
@@ -310,14 +428,18 @@ def main():
     client = boto3.client(
         "cloudwatch",
         region_name=config.region,
-        config=BotocoreConfig(connect_timeout=3, read_timeout=10, retries={"total_max_attempts": 2}),
+        config=BotocoreConfig(
+            connect_timeout=3,
+            read_timeout=10,
+            retries={"total_max_attempts": 1 if config.retrieval_mode == "get_metric_statistics" else 2},
+        ),
     )
     while True:
         require_private_control(sender)
         print(json.dumps(run_once(config, client, sender)), flush=True)
         if not args.watch:
             break
-        time.sleep(120)
+        wait_between_polls(config, sender)
 
 
 if __name__ == "__main__":
