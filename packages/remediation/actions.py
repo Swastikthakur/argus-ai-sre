@@ -108,6 +108,7 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
             raise HTTPException(409, "Emergency stop is active")
         execution.status = "verifying"
         execution.lease_until = db.now() + 90
+        lease = execution.lease_until
         s.commit()
         eid = execution.id
         proposal = approval.proposal
@@ -118,7 +119,9 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
     except Exception as exc:
         with db.Session() as s:
             incident = s.get(db.Incident, incident_id)
-            execution = s.get(db.Remediation, eid)
+            execution = s.scalar(select(db.Remediation).where(db.Remediation.id == eid).with_for_update())
+            if execution.lease_until != lease:
+                return {"status": "approved", "incident_status": incident.status, "recovered": False}
             execution.status = "verification_failed"
             execution.lease_until = 0
             incident.status = "verification_failed"
@@ -142,7 +145,13 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
             )
     with db.Session() as s:
         incident = s.get(db.Incident, incident_id)
-        execution = s.get(db.Remediation, eid)
+        execution = s.scalar(select(db.Remediation).where(db.Remediation.id == eid).with_for_update())
+        if execution.lease_until != lease:
+            return {
+                "status": "approved",
+                "incident_status": incident.status,
+                "recovered": execution.status == "verified",
+            }
         execution.status = "verified" if recovered else "verification_failed"
         execution.lease_until = 0
         execution.result = {

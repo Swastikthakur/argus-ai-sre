@@ -1,6 +1,7 @@
 """The durable queue is authoritative; Redis provides optional wake-up hints."""
 
 import os
+import asyncio
 import time
 from sqlalchemy import select
 from argus import db
@@ -38,12 +39,67 @@ def process_jobs(limit=20, tenant=None):
     return processed
 
 
+def recover_stale(limit=5):
+    """Recover abandoned demo investigations and reverify authorized actions only."""
+    from packages.agents.investigate import investigate
+    from packages.remediation.actions import verify_recovery
+    from fastapi import HTTPException
+
+    with db.Session() as s:
+        investigations = list(
+            s.execute(
+                select(db.Investigation.tenant, db.Investigation.incident_id)
+                .join(db.Incident, db.Incident.id == db.Investigation.incident_id)
+                .join(db.Workspace, db.Workspace.id == db.Investigation.tenant)
+                .where(
+                    db.Investigation.ended.is_(None),
+                    db.Investigation.lease_until < db.now(),
+                    db.Incident.status == "investigating",
+                    db.Incident.source == "demo",
+                    db.Workspace.emergency.is_(False),
+                )
+                .limit(limit)
+            )
+        )
+        remediations = list(
+            s.execute(
+                select(db.Remediation.tenant, db.Approval.incident_id)
+                .join(db.Approval, db.Approval.id == db.Remediation.approval_id)
+                .join(db.Workspace, db.Workspace.id == db.Remediation.tenant)
+                .where(
+                    db.Remediation.status == "verifying",
+                    db.Remediation.lease_until < db.now(),
+                    db.Approval.status == "approved",
+                    db.Workspace.emergency.is_(False),
+                )
+                .limit(limit)
+            )
+        )
+    for tenant, incident_id in investigations:
+        investigate(tenant, incident_id)
+    for tenant, incident_id in remediations:
+        try:
+            asyncio.run(verify_recovery(tenant, incident_id))
+        except HTTPException as exc:
+            if exc.status_code != 409:
+                raise
+    return len(investigations) + len(remediations)
+
+
 def worker():
     db.init_db()
+    delay = 3
     while True:
-        process_jobs()
-        if not os.getenv("ARGUS_PUBLIC_DEMO") == "1":
-            from argus.production import sweep
+        try:
+            process_jobs()
+            recover_stale()
+            if not os.getenv("ARGUS_PUBLIC_DEMO") == "1":
+                from argus.production import sweep
 
-            sweep()
-        time.sleep(3)
+                sweep()
+            delay = 3
+        except Exception as exc:
+            # Avoid silent worker death on transient dependency issues; no secret values in logs.
+            print({"worker_error": type(exc).__name__, "retry_seconds": delay}, flush=True)
+            delay = min(60, delay * 2)
+        time.sleep(delay)

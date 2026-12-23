@@ -51,7 +51,12 @@ def checkpoint(state, stage, **changes):
     timeline.append({"stage": stage, "at": db.now()})
     updated["timeline"] = timeline
     with db.Session() as s:
-        row = s.get(db.Investigation, updated["investigation_id"])
+        row = s.scalar(
+            select(db.Investigation).where(db.Investigation.id == updated["investigation_id"]).with_for_update()
+        )
+        if row is None or row.ended is not None:
+            raise RuntimeError("Stale investigation lease")
+        row.lease_until = db.now() + 90
         row.stage = stage
         row.state = {k: v for k, v in updated.items() if k not in ("tenant", "investigation_id")}
         incident = s.get(db.Incident, updated["incident_id"])
@@ -326,6 +331,8 @@ def investigate(tenant, incident_id):
         with db.Session() as s:
             incident = s.get(db.Incident, incident_id)
             record = s.get(db.Investigation, rid)
+            if record.ended is not None:
+                return incident
             record.stage = "failed"
             record.ended = db.now()
             incident.status = "uncertain"
@@ -334,7 +341,10 @@ def investigate(tenant, incident_id):
             s.commit()
             return incident
     with db.Session() as s:
-        incident = s.get(db.Incident, incident_id)
+        incident = s.scalar(select(db.Incident).where(db.Incident.id == incident_id).with_for_update())
+        record = s.get(db.Investigation, rid)
+        if record.ended is not None or incident.status != "investigating":
+            return incident
         incident.evidence = state["evidence"]
         incident.hypotheses = state["hypotheses"]
         incident.root_cause = state["root_cause"] or None

@@ -270,3 +270,60 @@ def test_latency_and_prometheus_real_observations(client):
     assert len(r["incidents"]) == 1
     assert client.get("/v1/incidents", headers=h).json()[0]["service"] == "users"
     assert 'argus_demo_requests_total{service="users",status="200"}' in prometheus("users")
+
+
+def test_killed_investigation_recovered_without_duplicating_approval(client):
+    import os
+    import subprocess
+    import sys
+    import select as io_select
+    from sqlalchemy import select
+    from argus.queue import recover_stale
+
+    h = auth(client)
+    client.post("/v1/faults", headers=h, json={"service": "payments", "kind": "service_crash", "duration": 120})
+    iid = client.post("/v1/traffic", headers=h, json={"count": 1}).json()["incidents"][0]
+    with db.Session() as s:
+        tenant = s.get(db.Incident, iid).tenant
+    # A genuine second process takes the lease then blocks before model execution.
+    code = """
+import sys, time
+from argus import db
+import packages.agents.investigate as module
+db.configure(sys.argv[1])
+class Block:
+    def invoke(self, *args, **kwargs):
+        print('LEASED', flush=True)
+        time.sleep(60)
+module.graph = lambda: Block()
+module.investigate(sys.argv[2], sys.argv[3])
+"""
+    child = subprocess.Popen(
+        [sys.executable, "-c", code, str(db.engine.url), tenant, iid],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "ARGUS_PROVIDER": "deterministic"},
+    )
+    try:
+        assert io_select.select([child.stdout], [], [], 20)[0], "child never acquired lease"
+        assert child.stdout.readline().strip() == "LEASED"
+        child.kill()
+        child.wait(timeout=5)
+        assert child.returncode != 0
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5)
+        child.stdout.close()
+        child.stderr.close()
+    # Advance only the stored lease to exercise recovery without a 90-second test wait.
+    with db.Session() as s:
+        interrupted = s.scalar(select(db.Investigation).where(db.Investigation.incident_id == iid))
+        assert interrupted.ended is None
+        interrupted.lease_until = db.now() - 1
+        s.commit()
+    assert recover_stale() == 1
+    assert recover_stale() == 0
+    assert client.get("/v1/incidents/" + iid, headers=h).json()["root_cause"] == "payments"
+    assert len(client.get("/v1/approvals", headers=h).json()) == 1

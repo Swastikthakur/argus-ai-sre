@@ -34,3 +34,5 @@ Live customer staging validation, production identity, independent security
 review, production rollback and real company pilot remain release gates.
 
 - Enterprise identity and audit chain: the local 19-test suite verifies signed RS256 token validation, wrong audience/expiration/unmapped subject rejection, authorization, and tampering detection with a test HMAC key. No actual corporate IdP has been contacted. CI also now captures real browser images/video and exercises a disposable PostgreSQL backup/restore; those checks must pass before claiming results.
+
+- Worker interruption test: an independent process acquires an investigation lease and is forcibly killed before graph execution. After advancing the stored lease for a fast test, the worker retries, identifies the correct component, and creates exactly one approval. This verifies whole-investigation retry, not real distributed LangGraph checkpoint continuation or production service failover.
