@@ -6,7 +6,7 @@ import os
 import secrets
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update, text
 from sqlalchemy.exc import IntegrityError
@@ -219,10 +219,18 @@ def list_members(org_id: str, subject: str = Depends(enterprise_subject)):
 
 
 @router.post("/organizations/{org_id}/invitations", status_code=201)
-def create_invitation(org_id: str, data: InviteInput, subject: str = Depends(enterprise_subject)):
+def create_invitation(org_id: str, data: InviteInput, response: Response, subject: str = Depends(enterprise_subject)):
+    response.headers["Cache-Control"] = "no-store"
+    if restricted_metrics.enabled() and data.role not in restricted_metrics.MEMBER_ROLES:
+        raise HTTPException(422, "Restricted member role must be viewer or workspace operator")
     with db.Session() as s:
         owner = membership(s, org_id, subject, owner=True)
         lock_organization(s, org_id)
+        if restricted_metrics.enabled():
+            link = s.scalar(select(OrganizationWorkspace).where(OrganizationWorkspace.organization_id == org_id))
+            if link is None:
+                raise HTTPException(403, "Restricted workspace unavailable")
+            restricted_metrics.lock_active_workspace(s, link.workspace_id)
         if s.scalar(
             select(OrganizationMember).where(
                 OrganizationMember.organization_id == org_id, OrganizationMember.subject == data.subject
@@ -277,6 +285,11 @@ def accept_invitation(data: AcceptInput, subject: str = Depends(enterprise_subje
             or invitation.subject != subject
         ):
             raise HTTPException(403, "Invalid or expired invitation")
+        if restricted_metrics.enabled():
+            link = s.scalar(select(OrganizationWorkspace).where(OrganizationWorkspace.organization_id == org_id))
+            if invitation.role not in restricted_metrics.MEMBER_ROLES or link is None:
+                raise HTTPException(403, "Invalid or expired invitation")
+            restricted_metrics.lock_active_workspace(s, link.workspace_id)
         # No self-promotion and no overwriting an existing role.
         if s.scalar(
             select(OrganizationMember).where(
