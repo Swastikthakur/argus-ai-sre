@@ -400,3 +400,133 @@ def test_restricted_customer_login_roles_and_disconnect(enterprise):
     assert client.get("/v1/auth/me", headers=headers("alice", workspace)).status_code == 200
     assert client.post(endpoint, headers=headers("alice"), json={"subject": "new", "role": "viewer"}).status_code == 403
     assert db.verify_audit(workspace)["valid"]
+
+
+def test_observed_topology_uses_targeted_tenant_evidence(enterprise):
+    client, headers = enterprise
+    first = organization(client, headers, "alice", "First")
+    second = organization(client, headers, "other-owner", "Other")
+    ws, other_ws = first["workspaces"][0]["id"], second["workspaces"][0]["id"]
+    now = db.now()
+    trace = "a" * 32
+    parent, child, absent = "b" * 16, "c" * 16, "d" * 16
+    with db.Session() as session:
+        for tenant, service in [(ws, "web"), (ws, "api"), (ws, "metrics-only"), (other_ws, "hidden")]:
+            session.add(db.MonitoredService(tenant=tenant, namespace="prod", name=service, last_seen=now))
+
+        def add(tenant, service, id_, source, kind, observed, payload):
+            session.add(
+                db.ExternalSignal(
+                    tenant=tenant,
+                    namespace="prod",
+                    service=service,
+                    external_id=id_,
+                    source=source,
+                    kind=kind,
+                    observed=observed,
+                    payload=payload,
+                )
+            )
+
+        add(
+            ws,
+            "web",
+            "parent",
+            "opentelemetry",
+            "trace",
+            now - 600,
+            {"trace_id": trace, "span_id": parent, "name": "raw content"},
+        )
+        add(
+            ws,
+            "api",
+            "child",
+            "opentelemetry",
+            "trace",
+            now - 599,
+            {"trace_id": trace, "span_id": child, "parent_span_id": parent, "status": "ERROR"},
+        )
+        add(
+            ws,
+            "api",
+            "orphan",
+            "opentelemetry",
+            "trace",
+            now - 598,
+            {"trace_id": trace, "span_id": "e" * 16, "parent_span_id": absent},
+        )
+        add(other_ws, "hidden", "foreign", "opentelemetry", "trace", now - 601, {"trace_id": trace, "span_id": absent})
+        for i in range(101):
+            add(ws, "metrics-only", f"metric-{i}", "prometheus", "window", now - i, {"requests": 1})
+        session.commit()
+    path = "/v1/monitor/topology/observed"
+    response = client.get(path, headers=headers("alice", ws))
+    assert response.status_code == 200, response.text
+    graph = response.json()
+    assert graph["trace_count"] == 3
+    assert graph["unmatched_parents"] == 1
+    assert graph["edges"] == [
+        {"source": "prod/web", "target": "prod/api", "last_seen": now - 599, "linked_spans": 1, "error_links": 1}
+    ]
+    assert {n["service"] for n in graph["nodes"]} == {"web", "api", "metrics-only"}
+    metric_node = next(n for n in graph["nodes"] if n["service"] == "metrics-only")
+    assert metric_node["trace_count"] == 0
+    assert metric_node["evidence"] == [{"source": "prometheus", "kind": "window", "last_seen": now}]
+    assert "raw content" not in response.text and trace not in response.text and "hidden" not in response.text
+    assert client.get(path, headers=headers("other-owner", ws)).status_code == 403
+
+
+@pytest.mark.parametrize("enterprise", ["restricted"], indirect=True)
+def test_observed_topology_forbidden_in_restricted_profile(enterprise):
+    client, headers = enterprise
+    result = client.post(
+        "/v1/enterprise/organizations",
+        headers=headers("alice"),
+        json={"name": "Restricted monitoring", "workspace_name": "Numeric metrics", "environment": "production"},
+    )
+    assert result.status_code == 201
+    ws = result.json()["workspaces"][0]["id"]
+    assert client.get("/v1/monitor/topology/observed", headers=headers("alice", ws)).status_code == 403
+
+
+def test_observed_topology_marks_ambiguous_and_bounded_evidence(enterprise, monkeypatch):
+    from argus import declared_topology
+
+    client, headers = enterprise
+    org = organization(client, headers, "alice", "First")
+    ws = org["workspaces"][0]["id"]
+    now = db.now()
+    monkeypatch.setattr(declared_topology, "TRACE_LIMIT", 4)
+    with db.Session() as session:
+        for service in ("web", "api", "other"):
+            session.add(db.MonitoredService(tenant=ws, namespace="prod", name=service, last_seen=now))
+        for i, (service, span, parent, observed) in enumerate(
+            [
+                ("web", "b" * 16, None, now - 4),
+                ("other", "b" * 16, None, now - 3),
+                ("api", "c" * 16, "b" * 16, now - 2),
+                ("api", "invalid", None, now - 1),
+                ("other", "e" * 16, None, now - 5),
+                ("web", "f" * 16, None, now - 90000),
+            ]
+        ):
+            session.add(
+                db.ExternalSignal(
+                    tenant=ws,
+                    namespace="prod",
+                    service=service,
+                    external_id=f"sample-{i}",
+                    source="opentelemetry",
+                    kind="trace",
+                    observed=observed,
+                    payload={"trace_id": "a" * 32, "span_id": span, "parent_span_id": parent},
+                )
+            )
+        session.commit()
+    graph = client.get("/v1/monitor/topology/observed", headers=headers("alice", ws)).json()
+    assert graph["traces_truncated"]
+    assert graph["trace_count"] == 4
+    assert graph["ambiguous_span_ids"] == 1
+    assert graph["unmatched_parents"] == 1
+    assert graph["invalid_spans"] == 1
+    assert graph["edges"] == []
