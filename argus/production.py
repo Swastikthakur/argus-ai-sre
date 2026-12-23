@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from argus import db
+from argus.aws_metrics import validate_cloudwatch
 
 NAME = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$")
 REDACT = [
@@ -94,13 +95,15 @@ class PolicyInput(Identity):
 
 class Signal(Identity):
     external_id: str = Field(min_length=4, max_length=128)
-    source: Literal["kubernetes", "prometheus", "alertmanager", "loki", "opentelemetry", "github"]
+    source: Literal["kubernetes", "prometheus", "alertmanager", "loki", "opentelemetry", "github", "cloudwatch"]
     kind: Literal["inventory", "window", "log", "trace", "deployment", "alert"]
     observed: float
     payload: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_window(self):
+        if self.source == "cloudwatch" and not validate_cloudwatch(self.kind, self.payload, NAME):
+            raise ValueError("Invalid CloudWatch observation")
         if self.kind == "window":
             if self.payload.get("window") not in ("5m", "30m", "1h", "6h"):
                 raise ValueError("Unsupported SLO window")
@@ -397,8 +400,8 @@ def ingest(tenant, batch: Batch):
                 service.last_seen = max(service.last_seen, observation.observed)
                 if observation.kind == "inventory":
                     service.metadata_json = payload
-            if observation.kind == "alert" and observation.source == "alertmanager":
-                condition = "alertmanager:" + str(payload.get("alertname", "alert"))[:60]
+            if observation.kind == "alert" and observation.source in ("alertmanager", "cloudwatch"):
+                condition = observation.source + ":" + str(payload.get("alertname", "alert"))[:60]
                 policy = s.scalar(
                     select(db.SLOPolicy).where(
                         db.SLOPolicy.tenant == tenant,
@@ -416,7 +419,7 @@ def ingest(tenant, batch: Batch):
                             condition,
                             {
                                 "signal_id": row.id,
-                                "kind": "alertmanager",
+                                "kind": observation.source,
                                 "alertname": payload.get("alertname")[:60]
                                 if isinstance(payload.get("alertname"), str)
                                 else "alert",

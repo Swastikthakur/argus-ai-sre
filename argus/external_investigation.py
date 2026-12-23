@@ -325,6 +325,9 @@ def validate_model(result, aliases, state, rejection_counts=None):
 def rank(state):
     baseline = state["hypotheses"]
     fallback = {"provider": "deterministic_fallback", "tokens": 0, "live_hypotheses": 0}
+    # AWS customer observations never leave the private control plane for model ranking.
+    if any(r.get("source") == "cloudwatch" for r in state.get("evidence", [])):
+        return {**state, "usage": {"provider": "deterministic_aws_privacy", "tokens": 0, "live_hypotheses": 0}}
     if os.getenv("ARGUS_PROVIDER", "deterministic") == "deterministic":
         return {**state, "usage": {"provider": "deterministic_read_only", "tokens": 0, "live_hypotheses": 0}}
     key = os.getenv("ARGUS_LLM_API_KEY")
@@ -405,7 +408,7 @@ def rank(state):
         body["reasoning_effort"] = "low"
     usage = fallback.copy()
     try:
-        with httpx.Client(timeout=30) as client:
+        with httpx.Client(timeout=30, follow_redirects=False, trust_env=False) as client:
             response = client.post(
                 os.getenv("ARGUS_LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
                 headers={"Authorization": "Bearer " + key},

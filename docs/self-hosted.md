@@ -199,3 +199,21 @@ require container recreation to pick up an atomically replaced host file.
 The [disposable Kind stage run](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51324089274) verified the actual control-plane and connector Helm deployments, PostgreSQL, Redis, Kubernetes discovery, Prometheus metrics, 70 HTTP failures, an approved Kubernetes Deployment restart, 12 successful fresh request-derived OTLP spans, and 19 HMAC audit records. No production infrastructure was modified. The [raw artifact](staging-actual-results.json) uses deterministic investigation and disposable identities. The [second staging run](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51325079251) passed using production-mode authentication with an actual ephemeral TLS JWKS fixture, RS256 signatures, subject-bound invitation and separate operator/approver roles; 21 signed audit records validated. See [raw production-mode result](staging-oidc-actual-results.json). This remains a test identity provider, not a customer IdP.
 
 If using a private HTTPS identity provider, configure `oidcCASecret` in the control-plane chart with an existing Secret containing a trusted CA bundle named `ca.crt`. Include the required trust roots. Never store the identity provider's private signing key in ARGUS.
+
+## Optional organization browser sign-in
+
+The enterprise console supports interactive authorization-code sign-in with PKCE, in addition to an already-issued API access token. Register a **public** OIDC client (no client secret) with the company's trusted identity provider and enable authorization code + S256 PKCE, with an exact HTTPS redirect to `https://<private-console-domain>/console`. Disable wildcard redirects and offline access. The configured issuer and JWKS are still checked for RS256 signature, token issuer, audience, expiry and verified subject. The provider must issue an API access token for `ARGUS_OIDC_AUDIENCE`; an ID token is not accepted as a substitute. Configure the issuer-approved API scope accordingly.
+
+| Runtime setting (in existing secret/config) | Description |
+| --- | --- |
+| `ARGUS_BROWSER_OIDC_CLIENT_ID` | Registered public browser client ID |
+| `ARGUS_BROWSER_OIDC_AUTHORIZATION_URL` | Trusted HTTPS authorization endpoint on the issuer origin |
+| `ARGUS_BROWSER_OIDC_TOKEN_URL` | Trusted HTTPS token endpoint on the same issuer origin |
+| `ARGUS_BROWSER_OIDC_REDIRECT_URI` | Exact private console HTTPS callback `/console` |
+| `ARGUS_BROWSER_OIDC_SCOPE` | `openid profile` plus the pre-authorized API scope if required; no offline access |
+
+The browser stores only temporary PKCE state and verifier in tab-scoped session storage, removes them on callback, and exchanges the authorization code through the same-origin ARGUS backend. The access token stays in memory and is erased on sign-out or tab close. No provider refresh token is returned. Configure proxy logs to omit callback query parameters; the callback removes its code from browser history. No external sign-in is initiated unless these settings are present and the user chooses it. The public sandbox refuses this flow.
+
+The organization's approved creator subject(s) must be provisioned using `ARGUS_OIDC_ORG_CREATORS` before the first login. Each owner creates its organization and named production workspace dynamically, and invites specific verified subjects to the appropriate role. No customer names, customer emails, default admin passwords or production credentials belong in this repository. When deploying for a real company, verify the redirect, token audience, MFA policy, session expiration and cross-tenant denial using its actual identity provider before opening the console to users.
+
+For AWS-native workloads, use the [optional CloudWatch metrics-only connector](../infrastructure/aws/README.md) with a dedicated read-only AWS role and the customer's approved private deployment. This is a separate collector process; no application deployment is modified.

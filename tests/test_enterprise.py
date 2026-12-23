@@ -224,3 +224,70 @@ def test_shared_database_demo_cannot_access_enterprise_workspace(enterprise, mon
     for token in (known_token, viewer_token):
         response = client.get("/v1/auth/me", headers={"Authorization": "Bearer " + token})
         assert response.status_code == 403
+
+
+def test_browser_pkce_exchange_requires_private_config_and_verifies_subject(enterprise, monkeypatch):
+    from argus import browser_auth
+    import httpx
+
+    client, headers = enterprise
+    path = "/v1/auth/browser"
+    assert client.get(path + "/config").json() == {"enabled": False}
+    for name, value in {
+        "ARGUS_BROWSER_OIDC_CLIENT_ID": "public-client",
+        "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": "https://identity.example.test/authorize",
+        "ARGUS_BROWSER_OIDC_TOKEN_URL": "https://identity.example.test/token",
+        "ARGUS_BROWSER_OIDC_REDIRECT_URI": "https://console.example.test/console",
+        "ARGUS_BROWSER_OIDC_SCOPE": "openid profile argus-api",
+    }.items():
+        monkeypatch.setenv(name, value)
+    cfg = client.get(path + "/config")
+    assert cfg.status_code == 200 and cfg.json()["enabled"] is True and "token_url" not in cfg.json()
+    assert cfg.headers["Cache-Control"] == "no-store"
+    token = headers("alice")["Authorization"].removeprefix("Bearer ")
+    calls = []
+
+    class Provider:
+        def __init__(self, **kwargs):
+            assert kwargs["follow_redirects"] is False and kwargs["trust_env"] is False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, data, headers):
+            calls.append(data)
+            assert url == "https://identity.example.test/token"
+            assert data["grant_type"] == "authorization_code" and data["client_id"] == "public-client"
+            assert data["redirect_uri"] == "https://console.example.test/console" and data["code_verifier"] == "a" * 43
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={
+                    "token_type": "Bearer",
+                    "access_token": token,
+                    "refresh_token": "not-returned",
+                    "id_token": "not-returned",
+                },
+            )
+
+    monkeypatch.setattr(browser_auth.httpx, "Client", Provider)
+    assert client.post(path + "/exchange", json={"code": "test", "verifier": "short"}).status_code == 422
+    assert calls == []
+    res = client.post(path + "/exchange", json={"code": "one-time-code", "verifier": "a" * 43})
+    assert res.status_code == 200 and res.json() == {"access_token": token}
+    assert res.headers["Cache-Control"] == "no-store"
+    assert (
+        client.get("/v1/enterprise/me", headers={"Authorization": "Bearer " + res.json()["access_token"]}).json()[
+            "subject"
+        ]
+        == "alice"
+    )
+    token = "not-a-verified-access-token"
+    assert client.post(path + "/exchange", json={"code": "bad-token", "verifier": "a" * 43}).status_code == 401
+    monkeypatch.setenv("ARGUS_BROWSER_OIDC_TOKEN_URL", "https://other.example.test/token")
+    assert client.get(path + "/config").status_code == 503
+    monkeypatch.setenv("ARGUS_PUBLIC_DEMO", "1")
+    assert client.get(path + "/config").status_code == 403

@@ -45,6 +45,7 @@ from packages.telemetry.detection import detect
 from packages.agents.investigate import investigate
 from packages.remediation.actions import decide, emergency_stop, verify_recovery
 from argus.enterprise import router as enterprise_router
+from argus.browser_auth import router as browser_auth_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
 from argus.security_controls import router as security_router, distributed_allow
@@ -61,7 +62,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="ARGUS AI SRE", version="0.1.0", lifespan=lifespan)
-for router in (enterprise_router, infrastructure_router, staging_router, security_router):
+for router in (enterprise_router, infrastructure_router, staging_router, security_router, browser_auth_router):
     app.include_router(router)
 registry = CollectorRegistry()
 api_requests = Counter(

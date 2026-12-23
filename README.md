@@ -64,3 +64,7 @@ Authenticated external telemetry, multiwindow SLO burn alerts, robust dynamic ba
 Every fault is scoped to an isolated demo workspace and automatically expires. Destructive external actions and production credentials are prohibited. Tokens are hashed and scoped credentials are revocable. Optional enterprise OIDC enforces explicit roles. Audit integrity is verifiable with HMAC when a signing secret is configured. Approval precedes remediation. The emergency stop clears active demo faults and blocks further traffic/actions. See [security policy](SECURITY.md), [known limitations](docs/FEATURES.md) and [deployment guide](docs/DEPLOYMENT.md).
 
 MIT licensed.
+
+### AWS-native telemetry (private installations)
+
+The optional [read-only CloudWatch connector](infrastructure/aws/README.md) supports explicitly scoped ALB, ECS, RDS, SQS and EC2 metrics and existing alarms with a bounded polling budget. Test using synthetic responses before real deployment. It is not wired to a customer account by default; cloud calls require approval and a dedicated IAM role. No raw log or customer-record access, AWS-side writes or automated remediation.
