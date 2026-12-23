@@ -15,6 +15,7 @@ test("landing separates product and public laboratory; public console never asks
 test("enterprise console verifies identity and attaches selected workspace to inventory requests",async({page})=>{
  const seen:string[]=[];
  await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
  await page.route("**/backend/v1/enterprise/me",r=>{
    expect(r.request().headers().authorization).toBe("Bearer fake-playwright-token");
    return r.fulfill({json:{subject:"test-user",can_create_organization:false,organizations:[{id:"o1",name:"Test organization",role:"owner",workspaces:[{id:"w1",name:"First",environment:"staging",role:"operator"},{id:"w2",name:"Second",environment:"production",role:"operator"}]}]}})
@@ -36,6 +37,7 @@ test("enterprise console verifies identity and attaches selected workspace to in
 test("staging action ledger only offers exact-plan approval to approver",async({page})=>{
  const digest="a".repeat(64),calls:{path:string;body:unknown}[]=[];
  await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
  await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"approver",can_create_organization:false,organizations:[{id:"o1",name:"Stage team",role:"approver",workspaces:[{id:"stage",name:"Stage",environment:"staging",role:"approver"}]}]}}));
  await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
  await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
@@ -52,4 +54,28 @@ test("staging action ledger only offers exact-plan approval to approver",async({
  await page.getByRole("button",{name:"Approve exact plan"}).click();
  await expect.poll(()=>calls.length).toBe(1);
  expect(calls[0].body).toEqual({plan_hash:digest,approve:true});
+});
+
+test("private AWS inventory distinguishes observations and missing data",async({page})=>{
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"test-owner",can_create_organization:true,organizations:[{id:"org-test",name:"Synthetic education pilot",role:"owner",workspaces:[{id:"workspace-test",name:"Production-shaped pilot",environment:"development",role:"operator"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[{id:"connector-test",name:"aws-readonly",environment:"development",status:"degraded",expires_at:2000000000,last_seen:1800000000,integrations:{cloudwatch:"degraded"},discovered_services:1}]}));
+ await page.route("**/backend/v1/monitor/services",r=>{expect(r.request().headers()["x-argus-workspace"]).toBe("workspace-test");return r.fulfill({json:[{namespace:"pilot",service:"application",last_seen:1800000000,metadata:{resource_type:"ecs",metrics:{CPUUtilization:51.2},missing:["MemoryUtilization"]}}]})});
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-only-token");await page.getByRole("button",{name:"Verify identity"}).click();
+ await expect(page.getByText("CloudWatch · ecs",{exact:true})).toBeVisible();
+ await expect(page.getByText("CPUUtilization",{exact:true})).toBeVisible();
+ await expect(page.getByText("Missing observations: MemoryUtilization. Unknown is not healthy.",{exact:true})).toBeVisible();
+ await expect(page.getByRole("button",{name:"Staging actions",exact:true})).toHaveCount(0);
+});
+
+test("declared dependency graph stays visibly distinct from observed traces",async({page})=>{
+ const map={provenance:"operator-declared",updated:1800000000,nodes:[{namespace:"pilot",service:"gateway",kind:"application"},{namespace:"pilot",service:"storage",kind:"database"}],edges:[{source:"pilot/gateway",target:"pilot/storage",relation:"stores"}]};
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-owner",can_create_organization:true,organizations:[{id:"org",name:"Fixture",role:"owner",workspaces:[{id:"ws",name:"Private",environment:"production",role:"operator"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));await page.route("**/backend/v1/monitor/signals",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/topology/declared",r=>r.fulfill({json:map}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.getByText("Declared dependency (unverified)",{exact:true})).toBeVisible();await expect(page.locator(".declared-node")).toHaveCount(2);
+ await expect(page.getByText("0 / 1",{exact:true})).toBeVisible();
 });

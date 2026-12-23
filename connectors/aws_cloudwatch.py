@@ -1,0 +1,324 @@
+"""Customer-side, metadata-only AWS telemetry exporter. No live calls without --live.
+
+Uses only two AWS operations, GetMetricData and DescribeAlarms. Resource IDs and
+credentials remain local; outbound ARGUS signals contain configured aliases and numbers.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import time
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from argus.aws_metrics import DIMENSIONS, METRICS, NAMESPACES, SCOPE, number
+from argus.production import NAME, Signal
+from connectors.collector import Collector, identity
+
+PERIOD = 60
+WINDOWS = {"5m": 5, "30m": 30, "1h": 60, "6h": 360}
+MAX_RESOURCES = 20
+MAX_QUERIES = 80
+
+
+class Resource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    alias: str = Field(pattern=NAME.pattern)
+    kind: Literal["alb", "ecs", "rds", "sqs", "ec2"]
+    dimensions: dict[str, str] = Field(max_length=2)
+
+    @model_validator(mode="after")
+    def check_dimensions(self):
+        if set(self.dimensions) != set(DIMENSIONS[self.kind]):
+            raise ValueError("Resource dimensions must exactly match the type")
+        if any(not v or len(v) > 256 or any(ord(c) < 32 for c in v) for v in self.dimensions.values()):
+            raise ValueError("Invalid dimension value")
+        return self
+
+
+class Alarm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=255)
+    alias: str = Field(pattern=NAME.pattern)
+    service: str = Field(pattern=NAME.pattern)
+
+
+class Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    namespace: str = Field(pattern=NAME.pattern)
+    region: str = Field(pattern=r"^[a-z]{2}(?:-[a-z]+)+-[0-9]$")
+    resources: list[Resource] = Field(min_length=1, max_length=MAX_RESOURCES)
+    alarms: list[Alarm] = Field(default_factory=list, max_length=30)
+
+    @field_validator("resources")
+    @classmethod
+    def unique_resources(cls, resources):
+        if len({r.alias for r in resources}) != len(resources):
+            raise ValueError("Resource aliases must be unique")
+        if len({(r.kind, tuple(sorted(r.dimensions.items()))) for r in resources}) != len(resources):
+            raise ValueError("Resource dimensions must be unique")
+        if sum(len(METRICS[r.kind]) for r in resources) > MAX_QUERIES:
+            raise ValueError("Metric query budget exceeded")
+        return resources
+
+    @model_validator(mode="after")
+    def check_alarms(self):
+        if len({a.name for a in self.alarms}) != len(self.alarms) or len({a.alias for a in self.alarms}) != len(
+            self.alarms
+        ):
+            raise ValueError("Alarm names and aliases must be unique")
+        if any(a.service not in {r.alias for r in self.resources} for a in self.alarms):
+            raise ValueError("Alarm must map to an existing resource alias")
+        return self
+
+
+def make_signal(namespace, service, kind, observed, payload, *key):
+    return Signal(
+        source="cloudwatch",
+        namespace=namespace,
+        service=service,
+        kind=kind,
+        observed=observed,
+        payload=payload,
+        external_id=identity("cloudwatch", namespace, service, kind, *key),
+    )
+
+
+def metric_queries(config):
+    mapping = {}
+    queries = []
+    for resource in config.resources:
+        for metric, statistic in METRICS[resource.kind].items():
+            metric_id = f"q{len(queries)}"
+            mapping[metric_id] = (resource.alias, metric)
+            queries.append(
+                {
+                    "Id": metric_id,
+                    "ReturnData": True,
+                    "MetricStat": {
+                        "Metric": {
+                            "Namespace": NAMESPACES[resource.kind],
+                            "MetricName": metric,
+                            "Dimensions": [
+                                {"Name": k, "Value": resource.dimensions[k]} for k in DIMENSIONS[resource.kind]
+                            ],
+                        },
+                        "Period": PERIOD,
+                        "Stat": statistic,
+                    },
+                }
+            )
+    return queries, mapping
+
+
+def collect(config: Config, cloudwatch, now=None):
+    """Return bounded signals and a degraded status if inputs are partial/missing.
+
+    GetMetricData is one intentionally capped call; pagination/partial results
+    fail closed rather than silently turning missing error counts into zero.
+    A two-minute lag avoids treating the newest incomplete minute as complete.
+    """
+    now = time.time() if now is None else now
+    end = datetime.fromtimestamp((int(now) // PERIOD - 2) * PERIOD, timezone.utc)
+    start = end - timedelta(hours=6)
+    queries, mapping = metric_queries(config)
+    result = cloudwatch.get_metric_data(
+        MetricDataQueries=queries,
+        StartTime=start,
+        EndTime=end,
+        ScanBy="TimestampAscending",
+        MaxDatapoints=MAX_QUERIES * 360,
+    )
+    series = {}
+    seen_queries = set()
+    degraded = bool(result.get("NextToken")) or bool(result.get("Messages"))
+    for item in result.get("MetricDataResults", []):
+        qid = item.get("Id")
+        if qid not in mapping or qid in seen_queries:
+            degraded = True
+            series.pop(qid, None)
+            continue
+        seen_queries.add(qid)
+        if item.get("StatusCode") != "Complete" or item.get("Messages"):
+            degraded = True
+            continue
+        timestamps, values = item.get("Timestamps", []), item.get("Values", [])
+        if len(timestamps) != len(values):
+            degraded = True
+            continue
+        points = {}
+        valid = True
+        for stamp, value in zip(timestamps, values):
+            if not isinstance(stamp, datetime) or stamp.tzinfo is None or not start <= stamp < end or not number(value):
+                degraded = True
+                valid = False
+                break
+            t = int(stamp.timestamp())
+            if t % PERIOD or t in points or stamp.timestamp() != t:
+                degraded = True
+                valid = False
+                break
+            points[t] = value
+        if valid:
+            series[qid] = points
+    by_metric = {mapping[qid]: points for qid, points in series.items()}
+    observations = []
+    et = int(end.timestamp())
+    # Do not emit observations from a truncated global result; none are asserted healthy.
+    if not result.get("NextToken") and not result.get("Messages"):
+        for resource in config.resources:
+            payload = {"resource_type": resource.kind, "metrics": {}, "missing": []}
+            for name in METRICS[resource.kind]:
+                points = by_metric.get((resource.alias, name), {})
+                if et - PERIOD in points:
+                    payload["metrics"][name] = points[et - PERIOD]
+                else:
+                    payload["missing"].append(name)
+            if payload["missing"]:
+                degraded = True
+            if payload["metrics"]:
+                observations.append(make_signal(config.namespace, resource.alias, "inventory", et, payload, et))
+            if resource.kind == "alb":
+                counts = by_metric.get((resource.alias, "RequestCount"), {})
+                errors = by_metric.get((resource.alias, "HTTPCode_Target_5XX_Count"), {})
+                for window, minutes in WINDOWS.items():
+                    expected = range(et - minutes * PERIOD, et, PERIOD)
+                    if not all(t in counts and t in errors for t in expected):
+                        degraded = True
+                        continue
+                    total, failed = sum(counts[t] for t in expected), sum(errors[t] for t in expected)
+                    if not (number(total) and number(failed) and failed <= total):
+                        degraded = True
+                        continue
+                    observations.append(
+                        make_signal(
+                            config.namespace,
+                            resource.alias,
+                            "window",
+                            et,
+                            {"window": window, "total": total, "errors": failed, "scope": SCOPE},
+                            et,
+                            window,
+                        )
+                    )
+    if config.alarms:
+        response = cloudwatch.describe_alarms(
+            AlarmNames=[a.name for a in config.alarms], AlarmTypes=["MetricAlarm", "CompositeAlarm"]
+        )
+        allowed = {a.name: a for a in config.alarms}
+        seen = set()
+        states = {"ALARM": "firing", "OK": "resolved", "INSUFFICIENT_DATA": "insufficient_data"}
+        if response.get("NextToken"):
+            degraded = True
+        else:
+            for item in response.get("MetricAlarms", []) + response.get("CompositeAlarms", []):
+                alarm = allowed.get(item.get("AlarmName"))
+                state = states.get(item.get("StateValue"))
+                if not alarm or not state or alarm.name in seen:
+                    degraded = True
+                    continue
+                seen.add(alarm.name)
+                degraded |= state == "insufficient_data"
+                observations.append(
+                    make_signal(
+                        config.namespace,
+                        alarm.service,
+                        "alert",
+                        now,
+                        {"alertname": alarm.alias, "status": state},
+                        alarm.alias,
+                        int(now // 60),
+                        state,
+                    )
+                )
+            degraded |= seen != set(allowed)
+    return observations, bool(degraded)
+
+
+def require_private_control(sender):
+    response = sender.client.get(sender.control + "/v1/config")
+    response.raise_for_status()
+    info = response.json()
+    if info.get("public") is not False or info.get("production") is not True:
+        raise ValueError("AWS telemetry requires a private production control plane")
+
+
+def run_once(config, cloudwatch, sender):
+    """Authenticated outbound delivery. Failure details are types, not AWS error text."""
+    observations, degraded = [], True
+    try:
+        observations, degraded = collect(config, cloudwatch)
+    except Exception:
+        # The exception may include account ID, alarm/resource name or credential hints.
+        pass
+    sender.status = {"cloudwatch": "degraded" if degraded else "healthy", "ingest": "healthy"}
+    sender.discovered_services = len({row.service for row in observations})
+    try:
+        if observations:
+            sender.send(observations)
+    except Exception:
+        sender.status["ingest"] = "degraded"
+    try:
+        sender.heartbeat()
+    except Exception:
+        return {"observations": len(observations), "status": "heartbeat_failed"}
+    return {
+        "observations": len(observations),
+        "status": "degraded" if "degraded" in sender.status.values() else "healthy",
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument(
+        "--live", action="store_true", help="Make authorized read-only AWS API calls (may incur charges)"
+    )
+    parser.add_argument("--watch", action="store_true", help="Poll no faster than every 120 seconds; requires --live")
+    args = parser.parse_args()
+    try:
+        config = Config.model_validate_json(args.config.read_text())
+    except Exception as exc:
+        raise SystemExit("Invalid local AWS metric config: " + type(exc).__name__) from None
+    if not args.live:
+        if args.watch:
+            parser.error("--watch requires --live")
+        print(
+            json.dumps(
+                {
+                    "mode": "dry_validation_only",
+                    "resources": len(config.resources),
+                    "metric_queries": len(metric_queries(config)[0]),
+                    "alarms": len(config.alarms),
+                }
+            )
+        )
+        return
+    import boto3
+    from botocore.config import Config as BotocoreConfig
+
+    sender = Collector()
+    if not sender.managed:
+        raise SystemExit("A managed connector and authenticated private control plane are required")
+    sender.authorization()
+    require_private_control(sender)
+    # Standard AWS credential chain; role-based temporary credentials are recommended.
+    client = boto3.client(
+        "cloudwatch",
+        region_name=config.region,
+        config=BotocoreConfig(connect_timeout=3, read_timeout=10, retries={"total_max_attempts": 2}),
+    )
+    while True:
+        require_private_control(sender)
+        print(json.dumps(run_once(config, client, sender)), flush=True)
+        if not args.watch:
+            break
+        time.sleep(120)
+
+
+if __name__ == "__main__":
+    main()

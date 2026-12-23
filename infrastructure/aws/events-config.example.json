@@ -1,0 +1,6 @@
+{
+  "namespace": "pilot",
+  "region": "ap-south-1",
+  "ecs": [{"service": "service-api", "cluster": "example-cluster", "service_name": "example-api"}],
+  "bitbucket": [{"service": "service-api", "workspace": "example-workspace", "repository": "example-repository", "environment_uuid": "{00000000-0000-0000-0000-000000000001}"}]
+}
