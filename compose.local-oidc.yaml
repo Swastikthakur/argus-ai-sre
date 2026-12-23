@@ -29,7 +29,8 @@ services:
       KC_DB_URL: jdbc:postgresql://oidc-db:5432/keycloak
       KC_DB_USERNAME: keycloak
       KC_DB_PASSWORD: ${ARGUS_LOCAL_OIDC_DB_PASSWORD:?required}
-      KC_HOSTNAME: https://id.argus.test
+      KC_HOSTNAME: ${ARGUS_LOCAL_IDP_ORIGIN:-https://id.argus.test}
+      ARGUS_LOCAL_APP_ORIGIN: ${ARGUS_LOCAL_APP_ORIGIN:-https://app.argus.test}
       KC_HOSTNAME_STRICT: "true"
       KC_HTTP_ENABLED: "true"
       KC_PROXY_HEADERS: xforwarded
@@ -52,9 +53,19 @@ services:
   local-tls:
     image: ${ARGUS_LOCAL_TLS_PROXY_IMAGE:?required}
     restart: unless-stopped
-    ports: ["127.0.0.1:443:443"]
+    ports: ["127.0.0.1:${ARGUS_LOCAL_HTTPS_PORT:-443}:${ARGUS_LOCAL_HTTPS_PORT:-443}"]
+    environment:
+      ARGUS_LOCAL_HTTPS_PORT: ${ARGUS_LOCAL_HTTPS_PORT:-443}
+      ARGUS_LOCAL_IDP_HOST: ${ARGUS_LOCAL_IDP_HOST:-id.argus.test}
+      ARGUS_LOCAL_APP_HOST: ${ARGUS_LOCAL_APP_HOST:-app.argus.test}
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        envsubst '$${ARGUS_LOCAL_HTTPS_PORT} $${ARGUS_LOCAL_IDP_HOST} $${ARGUS_LOCAL_APP_HOST}' < /etc/nginx/argus.conf.template > /etc/nginx/nginx.conf
+        exec nginx -g 'daemon off;' 
     volumes:
-      - ./infrastructure/identity/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./infrastructure/identity/nginx.conf:/etc/nginx/argus.conf.template:ro
       - ${ARGUS_LOCAL_TLS_CERT_FILE:?required}:/run/local-tls/server.crt:ro
       - ${ARGUS_LOCAL_TLS_KEY_FILE:?required}:/run/local-tls/server.key:ro
     networks:

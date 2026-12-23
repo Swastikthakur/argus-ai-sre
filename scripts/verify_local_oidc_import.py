@@ -14,7 +14,7 @@ import socket
 import ssl
 from urllib.parse import urlencode, quote
 
-from private_compose import read_config
+from private_compose import read_config, local_origin_settings
 
 
 HOST = "id.argus.test"
@@ -24,12 +24,12 @@ ROOT = "/admin/realms/argus"
 class LoopbackTLS(http.client.HTTPSConnection):
     def connect(self):
         # Explicit loopback transport plus hostname-verified TLS; never mutate DNS.
-        raw = socket.create_connection(("127.0.0.1", 443), timeout=self.timeout)
+        raw = socket.create_connection(("127.0.0.1", self.port), timeout=self.timeout)
         self.sock = self._context.wrap_socket(raw, server_hostname=HOST)
 
 
-def request(context, path, *, token=None, data=None):
-    connection = LoopbackTLS(HOST, timeout=15, context=context)
+def request(context, path, *, token=None, data=None, port=443):
+    connection = LoopbackTLS(HOST, port, timeout=15, context=context)
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
@@ -49,10 +49,12 @@ def request(context, path, *, token=None, data=None):
 
 
 def verify(config):
+    port, _, _, _, app_origin = local_origin_settings(config)
     context = ssl.create_default_context(cafile=config["ARGUS_LOCAL_TLS_CA_FILE"])
     token = request(
         context,
         "/realms/master/protocol/openid-connect/token",
+        port=port,
         data={
             "grant_type": "password",
             "client_id": "admin-cli",
@@ -62,7 +64,7 @@ def verify(config):
     )["access_token"]
 
     def get(path):
-        return request(context, path, token=token)
+        return request(context, path, token=token, port=port)
 
     realm = get(ROOT)
     assert realm["realm"] == "argus"
@@ -82,8 +84,8 @@ def verify(config):
     assert client["publicClient"] is True and client["standardFlowEnabled"] is True
     for setting in ("implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled"):
         assert client[setting] is False
-    assert client["redirectUris"] == ["https://app.argus.test/console"]
-    assert client["webOrigins"] == ["https://app.argus.test"]
+    assert client["redirectUris"] == [app_origin + "/console"]
+    assert client["webOrigins"] == [app_origin]
     for key, expected in {
         "pkce.code.challenge.method": "S256",
         "default.acr.values": "2",

@@ -13,6 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        port: [443, 8443]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     steps:
@@ -21,19 +22,26 @@ jobs:
         with: {python-version: '3.12'}
       - name: Prepare disposable identity and TLS material
         run: |
-          python scripts/prepare_local_argus.py prepare "$RUNNER_TEMP/local-oidc"
+          python scripts/prepare_local_argus.py prepare "$RUNNER_TEMP/local-oidc" --https-port ${{ matrix.port }}
           python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" config
       - name: Boot only the private IdP and verify actual HTTPS discovery
         run: |
           python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" bootstrap
-          curl --fail --silent --retry 5 --retry-delay 2 --resolve id.argus.test:443:127.0.0.1             --cacert "$RUNNER_TEMP/local-oidc/tls/ca.crt"             https://id.argus.test/realms/master/.well-known/openid-configuration             > "$RUNNER_TEMP/discovery.json"
+          port=${{ matrix.port }}
+          origin=https://id.argus.test
+          if [ "$port" != "443" ]; then origin="$origin:$port"; fi
+          curl --fail --silent --retry 5 --retry-delay 2 --resolve "id.argus.test:$port:127.0.0.1" \
+            --cacert "$RUNNER_TEMP/local-oidc/tls/ca.crt" \
+            "$origin/realms/master/.well-known/openid-configuration" > "$RUNNER_TEMP/discovery.json"
+          export ARGUS_TEST_ORIGIN="$origin"
           python - <<'PY'
           import json, os
           from pathlib import Path
           config = json.loads((Path(os.environ["RUNNER_TEMP"]) / "discovery.json").read_text())
-          assert config["issuer"] == "https://id.argus.test/realms/master"
-          assert config["jwks_uri"].startswith("https://id.argus.test/realms/master/")
-          assert config["token_endpoint"].startswith("https://id.argus.test/realms/master/")
+          origin = os.environ["ARGUS_TEST_ORIGIN"]
+          assert config["issuer"] == origin + "/realms/master"
+          assert config["jwks_uri"].startswith(origin + "/realms/master/")
+          assert config["token_endpoint"].startswith(origin + "/realms/master/")
           PY
       - name: Verify imported ARGUS realm and disabled public PKCE client
         run: python scripts/verify_local_oidc_import.py --env-file "$RUNNER_TEMP/local-oidc/private.env"
@@ -46,7 +54,7 @@ jobs:
           test -z "$(compose ps -q api)"
           test -z "$(compose ps -q worker)"
           test -z "$(compose ps -q dashboard)"
-          docker port "$(compose ps -q local-tls)" | grep -q '127.0.0.1:443'
+          docker port "$(compose ps -q local-tls)" | grep -q '127.0.0.1:${{ matrix.port }}'
       - if: always()
         run: |
           python scripts/private_compose.py --local-oidc --env-file "$RUNNER_TEMP/local-oidc/private.env" down || true

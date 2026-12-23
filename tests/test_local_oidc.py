@@ -103,15 +103,15 @@ def test_realm_import_is_disabled_no_users_or_static_acr():
     assert json.loads(template["attributes"]["acr.loa.map"]) == {"1": 1, "2": 2}
     (client,) = template["clients"]
     assert client["enabled"] is False and client["publicClient"] is True
-    assert client["redirectUris"] == ["https://app.argus.test/console"]
-    assert client["webOrigins"] == ["https://app.argus.test"]
+    assert client["redirectUris"] == ["${ARGUS_LOCAL_APP_ORIGIN}/console"]
+    assert client["webOrigins"] == ["${ARGUS_LOCAL_APP_ORIGIN}"]
     assert client["standardFlowEnabled"] is True
     for flag in ("implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled"):
         assert client[flag] is False
-    assert {"basic", "acr"} <= set(client["defaultClientScopes"])
     assert "secret" not in client and "offline_access" not in (
         client["defaultClientScopes"] + client["optionalClientScopes"]
     )
+    assert {"basic", "acr"} <= set(client["defaultClientScopes"])
     assert client["attributes"]["pkce.code.challenge.method"] == "S256"
     assert client["attributes"]["minimum.acr.value"] == "2"
     assert client["attributes"]["default.acr.values"] == "2"
@@ -124,3 +124,31 @@ def test_realm_import_is_disabled_no_users_or_static_acr():
         "id.token.claim": "false",
     }
     assert "authenticationFlows" not in template  # Never assert an unverified LoA2 flow.
+
+
+def test_local_port_configuration_is_exact_and_isolated(tmp_path):
+    """Native Mac uses 8443; Linux default and generic corporate HTTPS remain 443."""
+    from scripts import private_compose as private
+    from scripts import prepare_local_argus as prepare
+
+    directory = tmp_path / "alternate-local-port"
+    prepare.prepare(directory, https_port=8443)
+    config = private.read_config(directory / "private.env")
+    assert private.validate(config, local_oidc=True, bootstrap=True, allow_unenrolled=True)
+    assert config["ARGUS_OIDC_ISSUER"] == "https://id.argus.test:8443/realms/argus"
+    assert config["ARGUS_BROWSER_OIDC_REDIRECT_URI"] == "https://app.argus.test:8443/console"
+    derived = private.compose_environment(config, True)
+    assert derived["ARGUS_LOCAL_HTTPS_PORT"] == "8443"
+    assert derived["ARGUS_LOCAL_IDP_ORIGIN"] == "https://id.argus.test:8443"
+    assert derived["ARGUS_LOCAL_APP_HOST"] == "app.argus.test:8443"
+    assert private.local_origin_settings({})[-1] == "https://app.argus.test"
+    invalid = dict(config, ARGUS_LOCAL_HTTPS_PORT="9999")
+    with pytest.raises(ValueError, match="443 or 8443"):
+        private.validate(invalid, local_oidc=True, allow_unenrolled=True)
+    invalid = dict(config, ARGUS_BROWSER_OIDC_REDIRECT_URI="https://app.argus.test/console")
+    with pytest.raises(ValueError, match="approved port"):
+        private.validate(invalid, local_oidc=True, allow_unenrolled=True)
+    with pytest.raises(ValueError, match="approved port"):
+        private.endpoint("https://corporate.example.test:8443", "issuer")
+    with pytest.raises(ValueError, match="different HTTPS port"):
+        prepare.prepare(directory, https_port=443)

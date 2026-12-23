@@ -30,8 +30,8 @@
       "serviceAccountsEnabled": false,
       "authorizationServicesEnabled": false,
       "fullScopeAllowed": false,
-      "redirectUris": ["https://app.argus.test/console"],
-      "webOrigins": ["https://app.argus.test"],
+      "redirectUris": ["${ARGUS_LOCAL_APP_ORIGIN}/console"],
+      "webOrigins": ["${ARGUS_LOCAL_APP_ORIGIN}"],
       "defaultClientScopes": ["basic", "profile", "acr"],
       "optionalClientScopes": [],
       "attributes": {

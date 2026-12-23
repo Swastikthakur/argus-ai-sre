@@ -18,10 +18,10 @@ import subprocess
 
 if __package__:
     from .local_oidc_tls import create
-    from .private_compose import ROOT, SECRETS, LOCAL_SECRETS, validate, read_config
+    from .private_compose import ROOT, SECRETS, LOCAL_SECRETS, validate, read_config, local_origin_settings
 else:
     from local_oidc_tls import create
-    from private_compose import ROOT, SECRETS, LOCAL_SECRETS, validate, read_config
+    from private_compose import ROOT, SECRETS, LOCAL_SECRETS, validate, read_config, local_origin_settings
 
 
 def inspect_host(root: Path):
@@ -78,7 +78,8 @@ def inspect_host(root: Path):
     return True
 
 
-def prepare(directory: Path, openssl="openssl"):
+def prepare(directory: Path, openssl="openssl", https_port=443):
+    port, _, _, id_origin, app_origin = local_origin_settings({"ARGUS_LOCAL_HTTPS_PORT": str(https_port)})
     directory = directory.resolve()
     if directory.is_relative_to(ROOT):
         raise ValueError("Choose a private path outside the checkout")
@@ -87,6 +88,8 @@ def prepare(directory: Path, openssl="openssl"):
         # Reruns only validate existing complete config. No repair or overwrites.
         config = read_config(config_file)
         validate(config, local_oidc=True, allow_unenrolled=True)
+        if local_origin_settings(config)[0] != port:
+            raise ValueError("Existing installation uses a different HTTPS port; no changes made")
         print("Existing private installation configuration validated; no changes made.")
         return
     old_umask = os.umask(0o077)
@@ -97,14 +100,15 @@ def prepare(directory: Path, openssl="openssl"):
         values.update(
             {
                 "ARGUS_INSTANCE_ID": "argus-" + secrets.token_hex(8),
-                "ARGUS_OIDC_ISSUER": "https://id.argus.test/realms/argus",
-                "ARGUS_OIDC_JWKS_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/certs",
+                "ARGUS_LOCAL_HTTPS_PORT": str(port),
+                "ARGUS_OIDC_ISSUER": id_origin + "/realms/argus",
+                "ARGUS_OIDC_JWKS_URL": id_origin + "/realms/argus/protocol/openid-connect/certs",
                 "ARGUS_OIDC_AUDIENCE": "argus-private-api",
                 "ARGUS_OIDC_ORG_CREATORS": "[]",
                 "ARGUS_BROWSER_OIDC_CLIENT_ID": "argus-console",
-                "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/auth",
-                "ARGUS_BROWSER_OIDC_TOKEN_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/token",
-                "ARGUS_BROWSER_OIDC_REDIRECT_URI": "https://app.argus.test/console",
+                "ARGUS_BROWSER_OIDC_AUTHORIZATION_URL": id_origin + "/realms/argus/protocol/openid-connect/auth",
+                "ARGUS_BROWSER_OIDC_TOKEN_URL": id_origin + "/realms/argus/protocol/openid-connect/token",
+                "ARGUS_BROWSER_OIDC_REDIRECT_URI": app_origin + "/console",
                 "ARGUS_BROWSER_OIDC_SCOPE": "openid profile",
                 "ARGUS_LOCAL_OIDC_IMAGE": "quay.io/keycloak/keycloak:26.8.4",
                 "ARGUS_LOCAL_TLS_PROXY_IMAGE": "nginx:1.28-alpine",
@@ -132,13 +136,14 @@ def main():
     parser.add_argument("action", choices=["check", "prepare"])
     parser.add_argument("directory", type=Path)
     parser.add_argument("--openssl", default="openssl")
+    parser.add_argument("--https-port", type=int, choices=[443, 8443], default=443)
     args = parser.parse_args()
     try:
         if args.action == "check":
             if not inspect_host(args.directory.parent.resolve()):
                 parser.exit(1)
         else:
-            prepare(args.directory, args.openssl)
+            prepare(args.directory, args.openssl, args.https_port)
     except (ValueError, OSError, subprocess.CalledProcessError):
         parser.exit(
             2, "Preparation failed safely; inspect existing private files locally. No files will be overwritten.\n"
