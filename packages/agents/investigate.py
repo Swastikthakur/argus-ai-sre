@@ -168,7 +168,7 @@ def reserve_provider():
 
 
 def provider_hypotheses(state, baseline):
-    if os.getenv("ARGUS_PROVIDER", "deterministic") == "deterministic":
+    if os.getenv("ARGUS_PROVIDER", "deterministic") in {"deterministic", "local_ollama"}:
         return baseline, {"provider": "deterministic", "tokens": 0, "estimated_cost": 0}
     key = os.getenv("ARGUS_LLM_API_KEY")
     if not key:

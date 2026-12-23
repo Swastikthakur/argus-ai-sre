@@ -44,7 +44,7 @@ LOCAL_REQUIRED = LOCAL_SECRETS | {
     "ARGUS_LOCAL_TLS_CA_FILE",
 }
 LOCAL_OPTIONAL = {"ARGUS_LOCAL_OIDC_BOOTSTRAP_USER", "ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD", "ARGUS_LOCAL_HTTPS_PORT"}
-ALLOWED = REQUIRED | BROWSER | ANCHOR | LOCAL_REQUIRED | LOCAL_OPTIONAL | {"ARGUS_BROWSER_OIDC_SCOPE"}
+ALLOWED = REQUIRED | BROWSER | ANCHOR | LOCAL_REQUIRED | LOCAL_OPTIONAL | {"ARGUS_BROWSER_OIDC_SCOPE", "ARGUS_LOCAL_MODEL_RELAY_TOKEN"}
 SECRETS = {
     "ARGUS_PRIVATE_DB_ADMIN_PASSWORD",
     "ARGUS_PRIVATE_DB_PASSWORD",
@@ -120,7 +120,11 @@ def local_origin_settings(config):
     return port, id_host, app_host, "https://" + id_host, "https://" + app_host
 
 
-def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False):
+def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=False, local_model=False):
+    if local_model and (not local_oidc or bootstrap):
+        raise ValueError("Local model requires enrolled local identity, never bootstrap")
+    if bool(config.get("ARGUS_LOCAL_MODEL_RELAY_TOKEN")) != local_model:
+        raise ValueError("Local model bearer secret requires explicit --local-model opt-in")
     local_keys = (LOCAL_REQUIRED | LOCAL_OPTIONAL) & set(config)
     if local_keys and not local_oidc:
         raise ValueError("Local identity configuration requires --local-oidc; no fallback to generic authentication")
@@ -144,6 +148,8 @@ def validate(config, *, local_oidc=False, bootstrap=False, allow_unenrolled=Fals
             raise ValueError("Bootstrap requires the one-time temporary admin credential")
         if not (bootstrap or allow_unenrolled) and temporary_password:
             raise ValueError("Remove temporary bootstrap credentials before starting the ARGUS application")
+    if local_model:
+        secret_names.add("ARGUS_LOCAL_MODEL_RELAY_TOKEN")
     all_secrets = []
     for name in sorted(secret_names):
         value = config.get(name, "")
@@ -248,6 +254,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", required=True, type=Path)
     parser.add_argument("--local-oidc", action="store_true", help="Use private local Keycloak + TLS overlay")
+    parser.add_argument("--local-model", action="store_true", help="Use authenticated native local model relay")
     parser.add_argument(
         "action", choices=["check", "config", "bootstrap", "up", "status", "down"], default="check", nargs="?"
     )
@@ -258,6 +265,7 @@ def main():
             config,
             local_oidc=args.local_oidc,
             bootstrap=args.action == "bootstrap",
+            local_model=args.local_model,
             allow_unenrolled=args.action in {"check", "config", "bootstrap", "status", "down"},
         )
         print(
@@ -294,6 +302,8 @@ def main():
         base += ["-f", str(ROOT / "compose.local-oidc.yaml")]
         if args.action == "bootstrap":
             base += ["-f", str(ROOT / "compose.local-oidc.bootstrap.yaml")]
+    if args.local_model:
+        base += ["-f", str(ROOT / "compose.local-model.yaml")]
     try:
         subprocess.run(
             base + ["config", "--quiet"],
