@@ -16,6 +16,12 @@ in the kit.
 
 ## Requirements and prerequisites
 
+The private stack also has a native Linux ARM64 CI target, relevant to an
+Apple Silicon container VM. This does not certify macOS Docker Desktop,
+networking or host reliability; verify those on the approved machine before
+using it for customer workloads. Use an always-on dedicated host and an
+operator-approved Docker license or compatible container runtime.
+
 - An approved separate Linux host with Docker Engine and Compose v2, private
   encrypted storage, sufficient capacity for the app and images, and the
   owner's existing administrative access. Restrict its inbound firewall to
