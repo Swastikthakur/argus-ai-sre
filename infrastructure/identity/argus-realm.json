@@ -32,7 +32,7 @@
       "fullScopeAllowed": false,
       "redirectUris": ["https://app.argus.test/console"],
       "webOrigins": ["https://app.argus.test"],
-      "defaultClientScopes": ["profile", "acr"],
+      "defaultClientScopes": ["basic", "profile", "acr"],
       "optionalClientScopes": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",

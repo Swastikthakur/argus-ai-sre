@@ -101,7 +101,7 @@ def verify(config):
     assert not any(m.get("config", {}).get("claim.name") == "acr" for m in mappers)
     default_scopes = {scope["name"] for scope in get(path + "/default-client-scopes")}
     optional_scopes = {scope["name"] for scope in get(path + "/optional-client-scopes")}
-    assert "acr" in default_scopes and "offline_access" not in (default_scopes | optional_scopes)
+    assert {"basic", "acr"} <= default_scopes and "offline_access" not in (default_scopes | optional_scopes)
     assert get(ROOT + "/users/count") == 0
     print("Live realm and disabled client configuration verified; no realm users or credentials provisioned.")
 
