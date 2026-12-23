@@ -292,6 +292,8 @@ def main():
     ]
     if args.local_oidc:
         base += ["-f", str(ROOT / "compose.local-oidc.yaml")]
+        if args.action == "bootstrap":
+            base += ["-f", str(ROOT / "compose.local-oidc.bootstrap.yaml")]
     try:
         subprocess.run(
             base + ["config", "--quiet"],
