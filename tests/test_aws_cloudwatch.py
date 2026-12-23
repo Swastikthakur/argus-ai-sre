@@ -316,7 +316,7 @@ def test_statistics_api_failure_stops_poll_no_fallback(statistics_config):
 
 
 def test_statistics_request_cap(config, statistics_config):
-    from connectors.aws_cloudwatch import MAX_STATISTICS_REQUESTS
+    from connectors.aws_cloudwatch import MAX_STATISTICS_ATTEMPTS_31D, maximum_attempts_31d
 
     data = config.model_dump()
     data["retrieval_mode"] = "get_metric_statistics"
@@ -325,10 +325,11 @@ def test_statistics_request_cap(config, statistics_config):
     # Exact cap: ALB (5), RDS (6), optional alarms (1).
     data["resources"] = [data["resources"][0], data["resources"][2]]
     at_cap = Config.model_validate(data)
-    assert at_cap.statistics_request_count() == MAX_STATISTICS_REQUESTS
+    assert at_cap.statistics_request_count() == 12
+    assert maximum_attempts_31d(12, at_cap.poll_interval_seconds()) == MAX_STATISTICS_ATTEMPTS_31D
     aws = StatisticsCloudWatch()
     collect(at_cap, aws)
-    assert len(aws.calls) == MAX_STATISTICS_REQUESTS
+    assert len(aws.calls) == 12
     # Guard remains in place even if a model is mutated after validation.
     statistics_config.resources = config.resources
     aws = StatisticsCloudWatch()
@@ -371,3 +372,137 @@ def test_statistics_mode_sdk_contract(statistics_config):
         rows, degraded = collect(statistics_config, client, now)
         assert len(rows) == 7 and not degraded
         stubber.assert_no_pending_responses()
+
+
+def scaled_statistics_data(alb, rds, ecs, interval, alarms=False):
+    resources = []
+    for i in range(alb):
+        resources.append(
+            {
+                "alias": f"alb-{i}",
+                "kind": "alb",
+                "dimensions": {"LoadBalancer": f"lb-{i}", "TargetGroup": f"target-{i}"},
+            }
+        )
+    for i in range(rds):
+        resources.append({"alias": f"rds-{i}", "kind": "rds", "dimensions": {"DBInstanceIdentifier": f"db-{i}"}})
+    for i in range(ecs):
+        resources.append(
+            {
+                "alias": f"ecs-{i}",
+                "kind": "ecs",
+                "dimensions": {"ClusterName": "fixture-cluster", "ServiceName": f"service-{i}"},
+            }
+        )
+    return {
+        "namespace": "pilot",
+        "region": "ap-south-1",
+        "retrieval_mode": "get_metric_statistics",
+        "statistics_poll_interval_seconds": interval,
+        "resources": resources,
+        "alarms": [{"name": "synthetic-private-alarm-name", "alias": "api-error", "service": "alb-0"}]
+        if alarms
+        else [],
+    }
+
+
+@pytest.mark.parametrize("alb,rds,ecs,calls", [(5, 2, 10, 57), (4, 3, 11, 60)])
+def test_scaled_statistics_poll_budget(alb, rds, ecs, calls):
+    from connectors.aws_cloudwatch import MAX_STATISTICS_ATTEMPTS_31D, maximum_attempts_31d
+
+    data = scaled_statistics_data(alb, rds, ecs, 600)
+    config = Config.model_validate(data)
+    assert config.statistics_request_count() == calls
+    assert config.poll_interval_seconds() == 600
+    assert maximum_attempts_31d(calls, 600) <= MAX_STATISTICS_ATTEMPTS_31D
+    aws = StatisticsCloudWatch()
+    rows, degraded = collect(config, aws)
+    assert not degraded and len(aws.calls) == calls and rows
+    data["statistics_poll_interval_seconds"] = 120
+    with pytest.raises(ValueError, match="request budget"):
+        Config.model_validate(data)
+    data["retrieval_mode"] = "get_metric_data"
+    data["statistics_poll_interval_seconds"] = 600
+    legacy = Config.model_validate(data)
+    assert legacy.poll_interval_seconds() == 120
+
+
+def test_statistics_bounds_and_alarms():
+    from connectors.aws_cloudwatch import maximum_attempts_31d
+
+    data = scaled_statistics_data(4, 3, 11, 600, True)
+    with pytest.raises(ValueError, match="request budget"):
+        Config.model_validate(data)
+    data["statistics_poll_interval_seconds"] = 611
+    config = Config.model_validate(data)
+    assert config.statistics_request_count() == 61
+    assert maximum_attempts_31d(61, 611) == ((2678400 + 611 - 1) // 611) * 61
+    data = scaled_statistics_data(16, 0, 0, 3600, True)  # 80 metric queries + alarm = 81 calls.
+    with pytest.raises(ValueError, match="request budget"):
+        Config.model_validate(data)
+    data["alarms"] = []
+    assert Config.model_validate(data).statistics_request_count() == 80
+    for invalid in (119, 3601, 120.5, "120", True):
+        data["statistics_poll_interval_seconds"] = invalid
+        with pytest.raises(ValueError):
+            Config.model_validate(data)
+
+
+def test_long_wait_heartbeats_preserve_health_without_aws(statistics_config, monkeypatch):
+    from connectors import aws_cloudwatch
+
+    config = Config.model_validate(
+        {
+            **statistics_config.model_dump(),
+            "statistics_poll_interval_seconds": 600,
+        }
+    )
+    clock = [0]
+    checks = []
+    heartbeats = []
+
+    class Sender:
+        status = {"cloudwatch": "degraded", "ingest": "healthy"}
+        discovered_services = 1
+
+        def heartbeat(self):
+            heartbeats.append((clock[0], self.status.copy(), self.discovered_services))
+            if clock[0] == 240:
+                raise RuntimeError("private error not logged")
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    sender = Sender()
+    monkeypatch.setattr(aws_cloudwatch.time, "sleep", sleep)
+    monkeypatch.setattr(aws_cloudwatch, "require_private_control", lambda s: checks.append(clock[0]))
+    aws_cloudwatch.wait_between_polls(config, sender)
+    assert clock[0] == 600
+    assert checks == [120, 240, 360, 480]
+    assert heartbeats == [(t, {"cloudwatch": "degraded", "ingest": "healthy"}, 1) for t in checks]
+    assert sender.status == {"cloudwatch": "degraded", "ingest": "healthy"}
+
+
+def test_wait_stops_if_control_plane_is_no_longer_private(statistics_config, monkeypatch):
+    from connectors import aws_cloudwatch
+
+    config = Config.model_validate(
+        {
+            **statistics_config.model_dump(),
+            "statistics_poll_interval_seconds": 600,
+        }
+    )
+    sleeps = []
+    monkeypatch.setattr(aws_cloudwatch.time, "sleep", sleeps.append)
+
+    def refuse(sender):
+        raise ValueError("private required")
+
+    class Sender:
+        def heartbeat(self):
+            pytest.fail("Must not send heartbeat after failed control-plane validation")
+
+    monkeypatch.setattr(aws_cloudwatch, "require_private_control", refuse)
+    with pytest.raises(ValueError, match="private required"):
+        aws_cloudwatch.wait_between_polls(config, Sender())
+    assert sleeps == [120]

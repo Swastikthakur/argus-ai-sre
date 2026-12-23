@@ -56,15 +56,29 @@ permission error cannot fabricate a data value. Once a request fails, collection
 stops issuing further requests for that poll; missing data is degraded and no
 fallback to `GetMetricData` is made.
 
-The configuration rejects more than 12 API requests per poll, including
-optional alarm retrieval. Statistics mode disables automatic SDK retries.
-At the minimum 120-second interval, a single continuously running process
-would issue at most 267,840 CloudWatch requests in a 31-day month (12 requests
-× 720 polls/day × 31 days; normally less due to polling runtime). The example
-uses seven metric requests per poll and no alarms. This bound is per process,
-not an account-level spending cap; restarts, extra collectors, manual runs and
-other AWS services increase total usage. Do not start multiple processes to
-bypass the cap.
+Statistics mode permits at most 80 requests per poll, including one optional
+alarm retrieval, and disables automatic SDK retries. Set the integer
+`statistics_poll_interval_seconds` from 120 to 3600 seconds. Both config validation
+and the pre-request guard enforce a single-process ceiling of 267,840 potential
+CloudWatch API attempts in a 31-day window:
+`ceil(2678400 / interval_seconds) * requests_per_poll <= 267840`.
+The default interval remains 120 seconds (up to 12 requests per poll).
+For example, 57 requests at 600 seconds have an upper bound of 254,448 attempts
+and 60 requests at 600 seconds exactly reach 267,840. Count optional alarm
+retrieval in that total; add a longer interval when necessary.
+Dry validation reports the effective interval and conservative 31-day attempt
+bound, and the watch loop waits at least the configured interval after every poll.
+When waiting more than 120 seconds, the connector sends private-control-plane
+heartbeats every 120 seconds (no AWS requests), preserving the most recent poll's
+actual integration status including degraded or missing metrics. A heartbeat
+confirms connectivity, not fresh metric evidence. A private authorized admin
+must configure missing-telemetry/SLO freshness thresholds to accommodate the
+selected interval, two-minute ingestion lag, AWS data delay and poll runtime;
+otherwise expected polling gaps may trigger missing-data incidents.
+The default GetMetricData mode continues its original 120-second schedule.
+This bound is per continuously running process, not an account-level spending
+cap; restarts, extra collectors, manual runs and other AWS services increase
+total usage. Do not start multiple processes to bypass the cap.
 
 AWS lists `GetMetricStatistics` as eligible for the monthly one-million-request
 CloudWatch Free Tier allowance, unlike `GetMetricData`. Eligibility, region,

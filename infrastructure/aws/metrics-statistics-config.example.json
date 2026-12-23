@@ -2,6 +2,7 @@
   "namespace": "pilot",
   "region": "ap-south-1",
   "retrieval_mode": "get_metric_statistics",
+  "statistics_poll_interval_seconds": 120,
   "resources": [
     {"alias": "service-api", "kind": "alb", "dimensions": {"LoadBalancer": "app/example/0000000000000000", "TargetGroup": "targetgroup/example/0000000000000000"}},
     {"alias": "worker", "kind": "ecs", "dimensions": {"ClusterName": "example-cluster", "ServiceName": "example-worker"}}
