@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import ssl
 from functools import lru_cache
 from urllib.parse import urlparse
 
@@ -46,9 +47,18 @@ def configuration():
     return issuer, audience, jwks_url, mapping
 
 
+def oidc_tls_context():
+    """Use system trust plus an explicitly configured private IdP CA."""
+    context = ssl.create_default_context()
+    ca = os.getenv("ARGUS_OIDC_CA_FILE", "")
+    if ca:
+        context.load_verify_locations(cafile=ca)
+    return context
+
+
 @lru_cache(maxsize=4)
 def jwks(url):
-    return jwt.PyJWKClient(url, cache_keys=True, timeout=5, lifespan=300)
+    return jwt.PyJWKClient(url, cache_keys=True, timeout=5, lifespan=300, ssl_context=oidc_tls_context())
 
 
 def verified_subject(token):
@@ -65,6 +75,14 @@ def verified_subject(token):
         )
     except jwt.PyJWTError as exc:
         raise HTTPException(401, "Invalid enterprise access token") from exc
+    # Local/self-managed deployments may insist on a provider-signed MFA
+    # authentication context and access-token type, never an ID token.
+    required_acr = os.getenv("ARGUS_OIDC_REQUIRED_ACR", "")
+    required_type = os.getenv("ARGUS_OIDC_REQUIRED_TOKEN_TYPE", "")
+    if required_acr and claims.get("acr") != required_acr:
+        raise HTTPException(403, "Required multi-factor authentication context missing")
+    if required_type and claims.get("typ") != required_type:
+        raise HTTPException(401, "An API access token is required")
     subject = claims["sub"]
     if not isinstance(subject, str) or not subject or len(subject) > 255:
         raise HTTPException(401, "Invalid enterprise subject")
@@ -114,3 +132,6 @@ def assert_production_config():
     if len(audit) < 32 or audit == internal or audit in {"local-development-only", "local-compose-isolated-demo-key"}:
         raise RuntimeError("Production requires a separate audit signing secret")
     configuration()
+    if os.getenv("ARGUS_OIDC_CA_FILE"):
+        # Fail before serving user requests if the configured trust is unreadable.
+        oidc_tls_context()

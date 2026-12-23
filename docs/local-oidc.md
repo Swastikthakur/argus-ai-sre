@@ -1,0 +1,254 @@
+# An optional private identity provider on the operator's Mac
+
+Use this when the operator owns the host and no authorized corporate OIDC provider
+is available. This recipe is for a **local-only pilot** on a MacBook M2 or dedicated
+Linux host. It supplies Keycloak (open source), a separate PostgreSQL database,
+and a private TLS proxy. It is not a corporate identity service, highly available
+installation, public website, or route into a customer's network. No cloud account,
+paid service, external DNS, customer account or customer credential is required for
+local testing. Actual production use still requires the customer's security and
+data-handling approval.
+
+## 1. Check the dedicated host and prepare, without starting anything
+
+Use an approved local Docker Desktop or Linux Docker engine with native ARM64
+support on an M2. Docker Desktop's licensing eligibility depends on the operator's
+organization; alternatively use an approved local open-source Docker/Compose
+engine such as Colima. Do not install software, accept licenses or change
+host security without the owner's approval. Use Python 3.12+, OpenSSL 3.x,
+Compose v2.24.4+, at least 6 GiB of memory for the Docker VM and 15 GiB free disk
+as initial minimums. Real builds and utilization must be measured.
+
+Choose an existing parent directory outside Git, then run from the repository
+on the authorized host:
+
+```sh
+python3 scripts/prepare_local_argus.py check "$HOME/argus-private-local"
+python3 scripts/prepare_local_argus.py prepare "$HOME/argus-private-local"
+```
+
+The check only probes the local Docker daemon and capacity; it does not download
+images, start services or create credentials. The prepare action creates a new
+owner-only directory with a private env file and generates separate database,
+Redis, internal, audit and temporary Keycloak bootstrap secrets. It verifies local
+TLS material for both required hostnames. Rerunning on a complete installation
+merely validates the existing files; a partially initialized directory is not
+overwritten. The private CA key stays outside containers, and is never copied to
+Git. Keep it in secure offline storage after generating the leaf certificate.
+The leaf certificate is valid for 30 days; the private CA for 180 days. Plan
+renewal, expiration monitoring and protected backups; do not skip verification or
+generate new trust roots automatically.
+
+The prepared env file contains no actual user account or creator subject yet.
+Review and approve image references before pulling; the template selects the
+official Keycloak and Nginx images. Confirm the exact release versions are
+supported, have ARM64 manifests and are scanned/digest-pinned before using with
+real data. Docker downloads and resources are separate from this preparation.
+
+## 2. Approve local name routing and certificate trust
+
+Only after the host owner explicitly approves, have the owner configure local
+name resolution for the following two reserved, non-public names:
+
+```text
+127.0.0.1 id.argus.test
+127.0.0.1 app.argus.test
+```
+
+Use the owner's approved /etc/hosts or equivalent local name-resolution
+configuration. Verify that both names resolve only to loopback. No public DNS
+or public ingress is necessary. The operator must verify that TCP port 443 is
+unused and available to the local Docker engine; do not stop any existing
+service to reclaim it without owner approval.
+
+Review the generated root CA fingerprint locally with OpenSSL. Trust **only**
+this approved, owner-generated certificate (`tls/ca.crt`), using the browser's
+dedicated trust profile or the owner's authorized OS trust mechanism. The
+operator controls this decision; neither script changes the Keychain, host
+trust, DNS or firewall. Never install the private CA key, trust an unknown
+certificate, or bypass a certificate warning. Verify both hostnames against
+the certificate. For a real organization, use a customer-approved private
+DNS/TLS and security policy instead of this loopback-only recipe. Enabling
+remote access is not authorized by this local setup.
+
+## 3. Start the private IdP alone
+
+Read the temporary admin username/password from the owner-only env file directly
+in a private local editor. Do not print or send the environment file.
+
+```sh
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" check
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" config
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" bootstrap
+```
+
+This explicit command starts the separate database, Keycloak in *production
+start mode* and TLS proxy, **not** the ARGUS API, worker or dashboard.
+On a new IdP database Keycloak imports the non-secret configuration in
+`infrastructure/identity/argus-realm.json`: the ARGUS realm, dedicated
+access-token audience and **disabled** public S256 PKCE client. No users,
+passwords, recovery codes or signing keys are preconfigured. On a populated
+database the startup import skips an existing realm; it never overwrites
+individuals or existing configuration. Their
+containers cannot be started through this helper until there is an explicitly
+provisioned creator subject, and temporary bootstrap admin credentials have
+been removed. The local project uses its own named volumes; it does not reuse
+the generic private stack or the public demo database.
+
+Verify the certificate and discovery metadata, without bypassing TLS:
+
+```sh
+curl --fail --cacert "$HOME/argus-private-local/tls/ca.crt" \
+  https://id.argus.test/realms/master/.well-known/openid-configuration
+```
+
+Open `https://id.argus.test/admin/` locally. Create an individual permanent
+administrator in the master realm with a distinct long password and required
+OTP enrollment. Configure the master realm's administrative login flow to
+require a second factor (not conditional on an already-enrolled credential);
+enroll the permanent admin, enable brute-force protection and verified
+account recovery, and test the new admin in a separate fresh browser session.
+Maintain a separately secured backup administrator and encrypted offline
+recovery codes. Disable self-registration and email-only/password-only
+recovery. Do not disable MFA for convenience. After successful verification,
+remove the temporary bootstrap administrator in Keycloak; do not use it
+for day-to-day access. Later blank both bootstrap entries in the env file.
+
+## 4. Configure the ARGUS realm and public PKCE client
+
+The non-secret baseline is imported automatically on first startup, so
+**review** steps 1–3 rather than recreating the realm/client. The imported
+client is deliberately disabled until the operator configures and verifies
+the actual step-up/MFA flow. Steps 4–6 remain owner-controlled security gates,
+not automated claims of readiness. Existing realms are not modified; review
+their settings manually. Exact screens can vary with release; use the linked
+administrator documentation and do not proceed unless the required settings
+are verifiable.
+
+1. Open the imported realm **argus**. Verify self-registration, password-only
+   recovery, direct grant flows and unused authentication paths are disabled. Enable brute
+   force protection, minimum password length/quality, short session limits,
+   and **SSL required: all requests**. Set realm default signing algorithm to
+   RS256 (RSA); keep the provider's signing keys in its private database.
+   Set access-token lifetime to no more than five minutes.
+2. Open the imported, currently **disabled** OpenID Connect client **argus-console**. Client authentication
+   **off** (public client), standard authorization-code flow **on**, implicit
+   flow **off**, direct access grants **off**, service accounts **off**.
+   Require PKCE code challenge method S256. Valid redirect URI must be exactly
+   `https://app.argus.test/console`; no wildcard. Web origin must be exactly
+   `https://app.argus.test`. Disable offline access and remove unused client
+   scopes; do not enable token exchange or another flow granting login without
+   MFA. Do not issue an ID token with the API audience.
+3. Verify the imported Audience protocol mapper in the client:
+   Included Custom Audience **argus-private-api**; Add to access token **on**;
+   Add to ID token **off**. Keep the `acr` client scope/mapper in access
+   tokens. No user-provided attribute mapper may set `acr`, access-token
+   type, or `sub`. ARGUS verifies the dedicated audience and key signature.
+4. Configure Keycloak **Step-up Authentication** according to its guide.
+   Create/copy and bind a browser flow with actual LoA 1 username/password
+   authentication and LoA 2 **OTP** (or approved equivalent strong second
+   factor). Use conditional Level of Authentication subflows, with the LoA
+   2 branch requiring a second factor and no password-only alternative.
+   Configure new-user **Configure OTP** as a required action. Do not create
+   an arbitrary mapper or static claim that asserts LoA 2. In the public
+   client's Advanced settings, map ACR **2** to LoA **2**, configure
+   Default ACR Values **2** and **Minimum ACR Value 2**. A default alone
+   is insufficient, because clients can request a lower ACR. Verify the
+   provider-signed access token actually contains string `acr: "2"` after
+   successful two-factor authentication and `typ: "Bearer"`. The local
+   ARGUS overlay rejects a missing or different ACR and non-Bearer token
+   types independently, even if the IdP issues them. Do not weaken the API
+   check to accommodate a misconfigured realm.
+5. Configure recovery authentication codes (or an equivalent owner-approved
+   strong recovery method), stored offline and individually assigned. If
+   enabled as an alternative to OTP, they must be valid one-time second
+   factors inside the LoA 2 flow, never bypass PIN/password + second factor.
+   Test account recovery with a separate disposable account. If it cannot be
+   demonstrated, keep access local and use a reviewed administrator-mediated
+   recovery process requiring independent identity verification, session
+   revocation and fresh MFA enrollment. Never share recovery codes, MFA
+   seeds or administrator passwords in the project.
+6. Only after binding and verifying the actual LoA flow, enable the
+   previously disabled **argus-console** client. Create the intended individual's
+   ARGUS realm account. Enroll MFA under
+   their control and test a login. Obtain its stable provider-issued subject
+   from the verified Keycloak realm identity (user ID, for a non-pairwise
+   subject configuration); confirm it matches the actual RS256 access-token
+   `sub` after login. Do not use the username, unverified email, or guessed
+   ID. Avoid any pairwise subject mapper that would make this ID ambiguous.
+   Copy that exact value, privately, into the single-quoted JSON allowlist
+   `ARGUS_OIDC_ORG_CREATORS` in the env file. Example syntax only:
+   `'["<verified-provider-subject>"]'`. Blank the temporary bootstrap
+   username/password values after deleting that admin in Keycloak; no
+   additional accounts or secrets are preconfigured.
+
+Official references: [Keycloak containers](https://www.keycloak.org/server/containers),
+[production configuration](https://www.keycloak.org/server/configuration-production),
+[reverse proxy](https://www.keycloak.org/server/reverseproxy),
+[server administration and step-up authentication](https://www.keycloak.org/docs/latest/server_admin/),
+[audience mapper](https://www.keycloak.org/admin-api/protocol-mappers),
+[recovery authentication codes](https://www.keycloak.org/2025/10/recovery-codes).
+The flow, account creation, MFA and recovery steps are intentional user/admin
+setup; no live identity provider was available to automate or verify them here.
+
+## 5. Start the production-mode local ARGUS application
+
+With the verified owner subject provisioned and the temporary admin credentials
+removed, run:
+
+```sh
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" up
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" status
+```
+
+Open **https://app.argus.test/console** in the browser. Use the Sign in with
+OIDC button, perform the second factor and create your organization/workspace.
+No demo workspace token, demo mode, or staging remediation is enabled. Never
+put the API bearer token into a public JWT-decoder service. Verify locally
+that the token issuer, signature, API audience, MFA claim and type meet the
+requirements; the ARGUS API independently validates them. The certificate
+bundle is explicitly mounted in the API and trusted by both JWT JWKS
+retrieval and OAuth token exchange; certificate validation is not disabled.
+
+Repeat the identity verification gates with disposable/test users before
+attaching telemetry: password-only / missing-acr login is denied; an
+unapproved subject cannot create an organization; a revoked membership loses
+workspace access; a second organization's data cannot be queried; a viewer
+cannot operate or approve; and only the separate approver role can approve.
+Verify certificate trust, no plaintext external ports, no direct IdP/database
+ports, and a real recovery exercise. The private dashboard's existing
+HTTP loopback port is for host-local diagnostics only; interactive sign-in
+and all normal use must go through the HTTPS console above. The proxy binds
+port 443 to loopback only, and its logs omit query parameters.
+
+The Mac remains a physical single point of failure: local sleep, restart
+or network disconnection stops monitoring, and local services cannot receive
+AWS/cloud connector traffic without a **separately approved** secure route.
+This is not a publicly reachable AWS/remote customer monitor. Do not open a
+public tunnel or port forward as a shortcut. Before ever using with customer
+data, confirm approved routing, organizational responsibility for identity,
+retention/security policies, device and disk encryption, backups, audit
+anchoring, monitored host availability, and account recovery.
+
+## Stop, recovery, and verification limitation
+
+```sh
+python3 scripts/private_compose.py --local-oidc --env-file "$HOME/argus-private-local/private.env" down
+```
+
+Stopping does not delete any named volume. Back up both the ARGUS database
+and the Keycloak database independently and protect the audit signing key,
+CA and identity recovery information. Recreating the Keycloak database creates
+different signing keys and subject IDs; do not replace it as a password reset.
+Changing env secrets does not rotate initialized database credentials. Revoke
+accounts and sessions through the identity provider and rotate secrets through
+an approved procedure.
+
+The current source includes a first-start non-secret realm/client import,
+a CI job on standard public-repository native x64/ARM64 Linux runners that
+boots Keycloak and reads back the disabled client and absence of realm users,
+and offline tests for idempotent preparation,
+independently generated TLS material, invalid/missing bootstrap configurations,
+and signed access-token MFA/type checks. Actual Keycloak boot, Mac Docker,
+browser MFA, identity recovery, approved TLS trust, Internet/private routing
+and real data access must still be verified on the authorized host.

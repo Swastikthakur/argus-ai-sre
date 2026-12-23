@@ -1,0 +1,125 @@
+"""Local OIDC provisioning and strict signed authentication claims."""
+
+from types import SimpleNamespace
+import shutil
+import time
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import HTTPException
+
+from argus import identity
+from scripts import local_oidc_tls, prepare_local_argus, private_compose
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="OpenSSL unavailable")
+def test_prepare_is_idempotent_and_mfa_gate_cannot_be_omitted(tmp_path):
+    target = tmp_path / "new-private"
+    prepare_local_argus.prepare(target)
+    cfg = private_compose.read_config(target / "private.env")
+    assert private_compose.validate(cfg, local_oidc=True, bootstrap=True, allow_unenrolled=True)
+    assert cfg["ARGUS_OIDC_ORG_CREATORS"] == "[]"
+    for name in ("ca.key", "server.key"):
+        assert (target / "tls" / name).stat().st_mode & 0o077 == 0
+    before = (target / "private.env").read_bytes()
+    prepare_local_argus.prepare(target)
+    assert (target / "private.env").read_bytes() == before
+    with pytest.raises(ValueError, match="--local-oidc"):
+        private_compose.validate(cfg)
+    with pytest.raises(ValueError, match="Remove temporary"):
+        private_compose.validate(cfg, local_oidc=True)
+    cfg["ARGUS_LOCAL_OIDC_BOOTSTRAP_USER"] = cfg["ARGUS_LOCAL_OIDC_BOOTSTRAP_PASSWORD"] = ""
+    with pytest.raises(ValueError, match="verified OIDC subjects"):
+        private_compose.validate(cfg, local_oidc=True)
+    cfg["ARGUS_OIDC_ORG_CREATORS"] = '["actual-fixture-subject"]'
+    assert private_compose.validate(cfg, local_oidc=True)
+    cfg["ARGUS_BROWSER_OIDC_REDIRECT_URI"] = "https://other.test/console"
+    with pytest.raises(ValueError, match="fixed loopback"):
+        private_compose.validate(cfg, local_oidc=True)
+    with pytest.raises(FileExistsError):
+        local_oidc_tls.create(target / "tls")
+
+
+def test_signed_oidc_mfa_and_access_type_required_when_configured(monkeypatch):
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    for name, value in {
+        "ARGUS_OIDC_ISSUER": "https://id.argus.test/realms/argus",
+        "ARGUS_OIDC_AUDIENCE": "argus-private-api",
+        "ARGUS_OIDC_JWKS_URL": "https://id.argus.test/realms/argus/protocol/openid-connect/certs",
+        "ARGUS_OIDC_ORG_CREATORS": "[]",
+        "ARGUS_OIDC_SUBJECTS": "{}",
+        "ARGUS_OIDC_REQUIRED_ACR": "2",
+        "ARGUS_OIDC_REQUIRED_TOKEN_TYPE": "Bearer",
+    }.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(
+        identity,
+        "jwks",
+        lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key())),
+    )
+
+    def token(**extra):
+        return jwt.encode(
+            {
+                "iss": "https://id.argus.test/realms/argus",
+                "aud": "argus-private-api",
+                "sub": "fixture-owner",
+                "exp": int(time.time()) + 60,
+                **extra,
+            },
+            private,
+            algorithm="RS256",
+        )
+
+    assert identity.verified_subject(token(acr="2", typ="Bearer")) == "fixture-owner"
+    with pytest.raises(HTTPException) as denied:
+        identity.verified_subject(token(acr="1", typ="Bearer"))
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as denied:
+        identity.verified_subject(token(typ="Bearer"))
+    assert denied.value.status_code == 403
+    with pytest.raises(HTTPException) as denied:
+        identity.verified_subject(token(acr="2", typ="ID"))
+    assert denied.value.status_code == 401
+    # Existing generic corporate IdP configuration remains unchanged.
+    monkeypatch.delenv("ARGUS_OIDC_REQUIRED_ACR")
+    monkeypatch.delenv("ARGUS_OIDC_REQUIRED_TOKEN_TYPE")
+    assert identity.verified_subject(token()) == "fixture-owner"
+
+
+def test_realm_import_is_disabled_no_users_or_static_acr():
+    """Non-secret import only; actual step-up flow is intentionally manual."""
+    import json
+    from pathlib import Path
+
+    template = json.loads(
+        (Path(__file__).resolve().parents[1] / "infrastructure/identity/argus-realm.json").read_text()
+    )
+    assert template["realm"] == "argus" and template["users"] == []
+    assert template["sslRequired"] == "all"
+    assert template["registrationAllowed"] is False and template["resetPasswordAllowed"] is False
+    assert template["defaultSignatureAlgorithm"] == "RS256" and template["accessTokenLifespan"] == 300
+    assert json.loads(template["attributes"]["acr.loa.map"]) == {"1": 1, "2": 2}
+    (client,) = template["clients"]
+    assert client["enabled"] is False and client["publicClient"] is True
+    assert client["redirectUris"] == ["https://app.argus.test/console"]
+    assert client["webOrigins"] == ["https://app.argus.test"]
+    assert client["standardFlowEnabled"] is True
+    for flag in ("implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled"):
+        assert client[flag] is False
+    assert "secret" not in client and "offline_access" not in (
+        client["defaultClientScopes"] + client["optionalClientScopes"]
+    )
+    assert client["attributes"]["pkce.code.challenge.method"] == "S256"
+    assert client["attributes"]["minimum.acr.value"] == "2"
+    assert client["attributes"]["default.acr.values"] == "2"
+    assert len(client["protocolMappers"]) == 1
+    mapper = client["protocolMappers"][0]
+    assert mapper["protocolMapper"] == "oidc-audience-mapper"
+    assert mapper["config"] == {
+        "included.custom.audience": "argus-private-api",
+        "access.token.claim": "true",
+        "id.token.claim": "false",
+    }
+    assert "authenticationFlows" not in template  # Never assert an unverified LoA2 flow.

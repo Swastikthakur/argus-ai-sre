@@ -16,6 +16,11 @@ in the kit.
 
 ## Requirements and prerequisites
 
+For a local operator-managed identity provider on Apple Silicon, the [private
+Keycloak/TLS bootstrap](local-oidc.md) prepares the host without exposing a public
+endpoint. The actual MFA enrollment and verified owner subject are required
+before enabling login.
+
 The private stack also has a native Linux ARM64 CI target, relevant to an
 Apple Silicon container VM. This does not certify macOS Docker Desktop,
 networking or host reliability; verify those on the approved machine before
