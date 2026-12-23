@@ -84,6 +84,8 @@ def test_automatic_dispatch_and_boundaries(external):
         assert inc.status == "uncertain"
         assert inc.root_cause is None
         assert inc.hypotheses[0]["service"] == "inventory"
+        assert inc.usage["causal_assessment"]["status"] == "leading_candidate"
+        assert inc.usage["causal_assessment"]["service"] == "inventory"
         assert {r["service"] for r in inc.evidence} == {"checkout", "inventory"}
         assert inc.usage["provider"] == "deterministic_read_only"
         assert len(list(s.scalars(select(db.Investigation)))) == 1
@@ -273,3 +275,92 @@ def test_evidence_rank_preserves_live_raw_order(monkeypatch):
     assert result["hypotheses"][0]["service"] == "inventory"
     assert result["hypotheses"][0]["basis"] == "live_model"
     assert result["usage"]["rank_strategy"] == "observed_evidence_corroboration"
+
+
+def _row(i, service, kind, observed=1000, **payload):
+    return {"id": i, "namespace": "test", "service": service, "source": "fixture",
+            "kind": kind, "observed": observed, "payload": payload}
+
+
+def _trace(i, service, trace_id, span_id, parent_span_id=None, observed=1000):
+    return _row(i, service, "trace", observed, trace_id=trace_id, span_id=span_id,
+                parent_span_id=parent_span_id, status="ERROR", http_status=503)
+
+
+def _correlate(evidence, target="application"):
+    return investigator.correlate({"service": target, "detected": 1000, "evidence": evidence})
+
+
+def test_alert_and_duplicate_metrics_cannot_establish_root():
+    evidence = [_row("alert", "application", "alert", status="firing")]
+    evidence += [_row(f"w{i}", "application", "window", total=100, errors=10) for i in range(12)]
+    state = _correlate(evidence)
+    assert state["hypotheses"][0]["service"] == "application"
+    assert state["causal_assessment"]["status"] == "insufficient_evidence"
+    assert state["causal_assessment"]["service"] is None
+    assert all(h["confidence"] == "insufficient evidence" for h in state["hypotheses"])
+
+
+def test_repeated_trace_links_require_distinct_trace_ids():
+    evidence = [_trace("p", "application", "one", "root"),
+                _trace("c", "storage", "one", "child1", "root"),
+                _trace("c2", "storage", "one", "child2", "root")]
+    assert _correlate(evidence)["causal_assessment"]["service"] is None
+    evidence += [_trace("p2", "application", "two", "root"),
+                 _trace("c3", "storage", "two", "child", "root")]
+    state = _correlate(evidence)
+    assert state["causal_assessment"]["service"] == "storage"
+    assert state["causal_assessment"]["status"] == "leading_candidate"
+    assert len(state["causal_assessment"]["evidence_ids"]) == 4
+    # An ambiguous child identity cannot be used as a verified trace relationship.
+    evidence.append(_trace("duplicate", "storage", "two", "child", "root"))
+    assert _correlate(evidence)["causal_assessment"]["service"] is None
+
+
+def test_competing_traced_failures_abstain_even_if_one_has_more_counts():
+    evidence = [_trace("p", "application", "one", "root")]
+    for service in ("storage", "cache"):
+        evidence += [_trace(f"t-{service}", service, "one", service, "root"),
+                     _row(f"l-{service}", service, "log", severity="error")]
+    evidence += [_row(f"w{i}", "storage", "window", total=100, errors=50) for i in range(7)]
+    state = _correlate(evidence)
+    assert state["hypotheses"][0]["service"] == "storage"
+    assert state["causal_assessment"]["service"] is None
+    assert "Multiple services" in state["causal_assessment"]["reason"]
+    assert all(h["confidence"] == "insufficient evidence" for h in state["hypotheses"])
+
+
+def test_unlinked_or_time_distant_signals_do_not_corroborate_target():
+    state = _correlate([
+        _row("a", "application", "alert", status="firing"),
+        _row("l", "application", "log", observed=500, severity="error"),
+        _trace("t", "application", "a", "one"),
+        _row("u", "unrelated", "log", severity="error"),
+        _trace("v", "unrelated", "b", "two"),
+    ])
+    assert state["causal_assessment"]["service"] is None
+
+
+def test_model_does_not_promote_single_alert_or_claim_specific_mechanism():
+    state = _correlate([_row("a", "application", "alert", status="firing")])
+    aliases, _ = investigator._model_prompt(state)
+    result = investigator.ModelResult.model_validate({
+        "hypotheses": [{
+            "service": "application", "cause": "Confirmed database pool exhaustion",
+            "supporting_evidence": [next(iter(aliases))], "contradictory_evidence": [],
+            "confidence": "tentative",
+        }]
+    })
+    accepted = investigator.validate_model(result, aliases, state)
+    assert accepted[0]["confidence"] == "insufficient evidence"
+    assert "pool exhaustion" not in accepted[0]["cause"]
+    assert state["causal_assessment"]["service"] is None
+
+
+def test_all_replay_cases_explicitly_distinguish_candidates_and_abstention():
+    results = evaluate()
+    assert all(r["leading_candidate_matches"] for r in results if r["expected_service"])
+    ambiguous = next(r for r in results if not r["expected_service"])
+    assert ambiguous["ambiguous_case_abstained"] is True
+    assert ambiguous["top_service"] == "edge"
+    assert ambiguous["causal_assessment"]["service"] is None

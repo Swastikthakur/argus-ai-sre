@@ -79,3 +79,30 @@ test("declared dependency graph stays visibly distinct from observed traces",asy
  await expect(page.getByText("Declared dependency (unverified)",{exact:true})).toBeVisible();await expect(page.locator(".declared-node")).toHaveCount(2);
  await expect(page.getByText("0 / 1",{exact:true})).toBeVisible();
 });
+
+test("incident console distinguishes an evidence-backed candidate from insufficient evidence",async({page})=>{
+ const base={id:"incident",title:"Synthetic degradation",namespace:"test",service:"application",source:"external",status:"uncertain",severity:"P1",detected:1800000000,root_cause:null,evidence:[],hypotheses:[],timeline:[]};
+ let insufficient=true;
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-user",can_create_organization:false,organizations:[{id:"org",name:"Synthetic",role:"viewer",workspaces:[{id:"ws",name:"Test",environment:"production",role:"viewer"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/incidents",r=>r.fulfill({json:[base]}));
+ await page.route("**/backend/v1/approvals",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/incidents/incident",r=>r.fulfill({json:{...base,
+  causal_assessment:insufficient?{status:"insufficient_evidence",service:null,reason:"No corroborating failure observations",evidence_ids:[]}:
+   {status:"leading_candidate",service:"storage",reason:"Corroborated failure observations",evidence_ids:["a","b"]}}}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("synthetic-token");await page.getByRole("button",{name:"Verify identity"}).click();
+ await page.getByRole("button",{name:"Incidents",exact:true}).click();
+ await page.getByRole("button",{name:"Inspect incident"}).click();
+ await expect(page.getByRole("heading",{name:"Insufficient evidence"})).toBeVisible();
+ await expect(page.getByText("Root cause not confirmed.",{exact:true})).toBeVisible();
+ insufficient=false;
+ await page.getByRole("button",{name:"Inspect incident"}).click();
+ await expect(page.getByRole("heading",{name:"Leading candidate: storage"})).toBeVisible();
+ await expect(page.getByText("Root cause not confirmed.",{exact:true})).toBeVisible();
+ await page.getByText("Causal assessment citations",{exact:true}).click();
+ await expect(page.locator("code").filter({hasText:/^a$/})).toBeVisible();
+ await expect(page.getByRole("button",{name:"approve",exact:true})).toHaveCount(0);
+});

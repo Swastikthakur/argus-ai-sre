@@ -101,6 +101,10 @@ def test_alertmanager_external_read_only(monitor):
     investigation = c.post(f"/v1/incidents/{iid}/investigate", headers=h).json()
     assert investigation["source"] == "external" and investigation["status"] == "uncertain"
     assert investigation["root_cause"] is None
+    assert investigation["causal_assessment"]["status"] == "insufficient_evidence"
+    assert investigation["causal_assessment"]["service"] is None
+    assert investigation["hypotheses"][0]["confidence"] == "insufficient evidence"
+    assert c.get(f"/v1/incidents/{iid}", headers=h).json()["causal_assessment"] == investigation["causal_assessment"]
     assert c.get("/v1/approvals", headers=h).json() == []
     other = {"Authorization": "Bearer " + c.post("/v1/auth/demo").json()["token"]}
     assert c.get(f"/v1/incidents/{iid}", headers=other).status_code == 404

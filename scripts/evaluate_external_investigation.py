@@ -150,6 +150,14 @@ def evaluate():
                 "rank_strategy": state["usage"].get("rank_strategy"),
                 "top_service": hypotheses[0]["service"] if hypotheses else None,
                 "expected_service": expected,
+                "causal_assessment": state["causal_assessment"],
+                "leading_candidate_matches": state["causal_assessment"]["service"] == expected if expected else None,
+                "ambiguous_case_abstained": (
+                    state["causal_assessment"]["status"] == "insufficient_evidence"
+                    and state["causal_assessment"]["service"] is None
+                    and all(h["confidence"] == "insufficient evidence" for h in hypotheses)
+                    if expected is None else None
+                ),
                 "top_service_matches": (hypotheses[0]["service"] == expected) if expected and hypotheses else None,
                 "all_citations_resolve": all(
                     set(h["supporting_evidence"] + h["contradictory_evidence"]) <= ids for h in hypotheses
@@ -181,7 +189,9 @@ if __name__ == "__main__":
     results = evaluate()
     print(json.dumps({"cases": results, "actual_live_cases": sum(r["live_hypotheses"] > 0 for r in results)}, indent=2))
     if not all(
-        r["all_citations_resolve"] and r["uncertainty_preserved"] and r["late_deployment_excluded"] for r in results
+        r["all_citations_resolve"] and r["uncertainty_preserved"] and r["late_deployment_excluded"]
+        and (r["leading_candidate_matches"] if r["expected_service"] else r["ambiguous_case_abstained"])
+        for r in results
     ):
         raise SystemExit(1)
     if args.live and not all(r["live_hypotheses"] > 0 for r in results):

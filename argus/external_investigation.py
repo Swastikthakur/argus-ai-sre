@@ -24,6 +24,7 @@ LOOKBACK_SECONDS = 3600
 MAX_EVIDENCE = 150
 MODEL_EVIDENCE = 60
 REFRESH_SECONDS = 300
+CORROBORATION_WINDOW_SECONDS = 300
 
 
 def observe(state):
@@ -84,6 +85,40 @@ def healthy(row):
     )
 
 
+def failed_trace_links(evidence):
+    """Only link unique span identities in the same trace; duplicates are ambiguous."""
+    traces = {}
+    ambiguous = set()
+    for row in evidence:
+        p = row["payload"]
+        if row["kind"] != "trace" or not p.get("trace_id") or not p.get("span_id"):
+            continue
+        identity = p["trace_id"], p["span_id"]
+        if not all(isinstance(v, str) for v in identity):
+            continue
+        if identity in traces:
+            ambiguous.add(identity)
+        traces[identity] = row
+    links = []
+    for ident, row in traces.items():
+        if ident in ambiguous or not degraded(row):
+            continue
+        parent_id = row["payload"].get("parent_span_id")
+        if not isinstance(parent_id, str):
+            continue
+        parent_key = ident[0], parent_id
+        parent = traces.get(parent_key)
+        if (
+            parent and parent_key not in ambiguous and parent_key != ident
+            and parent["service"] != row["service"] and degraded(parent)
+        ):
+            links.append({
+                "caller": parent["service"], "dependency": row["service"],
+                "parent_id": parent["id"], "child_id": row["id"],
+            })
+    return links
+
+
 def correlate(state):
     """Find failed child spans, temporal deployment candidates and counterevidence.
 
@@ -91,27 +126,9 @@ def correlate(state):
     """
     evidence = state["evidence"]
     stats = defaultdict(list)
-    traces = {}
     for row in evidence:
         stats[row["service"]].append(row)
-        p = row["payload"]
-        if row["kind"] == "trace" and p.get("trace_id") and p.get("span_id"):
-            traces[(p["trace_id"], p["span_id"])] = row
-    links = []
-    for row in evidence:
-        p = row["payload"]
-        if row["kind"] != "trace" or not degraded(row):
-            continue
-        parent = traces.get((p.get("trace_id"), p.get("parent_span_id")))
-        if parent and parent["service"] != row["service"] and degraded(parent):
-            links.append(
-                {
-                    "caller": parent["service"],
-                    "dependency": row["service"],
-                    "parent_id": parent["id"],
-                    "child_id": row["id"],
-                }
-            )
+    links = failed_trace_links(evidence)
     candidates = []
     deployments = []
     for service, rows in stats.items():
@@ -180,9 +197,117 @@ def correlate(state):
                         },
                     )
                 )
-    # Stable and explicit ranking for reproducible evaluation; no root is declared.
-    baseline = [h for _, h in sorted(candidates, key=lambda x: (-x[0], x[1]["service"], x[1]["cause"]))[:3]]
-    return {**state, "hypotheses": baseline, "links": links[:40], "deployments": deployments[:40]}
+    # Counts may order observations, but cannot independently establish causality.
+    # Assess the full bounded snapshot before truncating the display candidates.
+    assessment = assess_causality(state["service"], evidence, links)
+    baseline = [h for _, h in sorted(candidates, key=lambda x: (-x[0], x[1]["service"], x[1]["cause"]))]
+    return apply_assessment(
+        {**state, "hypotheses": baseline, "links": links[:40], "deployments": deployments[:40],
+         "causal_assessment": assessment}
+    )
+
+
+def assess_causality(target, evidence, links):
+    """Distinguish observed degradation from a corroborated, still-unproven candidate.
+
+    Two nearby failure-bearing telemetry kinds, or repeated failed dependency
+    links on distinct traces, are the minimum corroboration rule. Alerts,
+    deployments and healthy observations alone do not meet that threshold.
+    A candidate must concern the incident target or a traced failed dependency.
+    A failing caller with an observed failing child remains a symptom candidate.
+    """
+    by_id = {row["id"]: row for row in evidence}
+    reachable = {target}
+    while True:
+        expanded = reachable | {link["dependency"] for link in links if link["caller"] in reachable}
+        if expanded == reachable:
+            break
+        reachable = expanded
+    callers = {link["caller"] for link in links}
+    technical = defaultdict(list)
+    for row in evidence:
+        if (
+            row["service"] in reachable
+            and row["service"] not in callers
+            and row["kind"] in ("trace", "log", "window")
+            and degraded(row)
+        ):
+            technical[row["service"]].append(row)
+    qualified = {}
+    for service, rows in technical.items():
+        # Same-kind duplicates, including many copies of one alert or log,
+        # cannot make a candidate corroborated.
+        for i, a in enumerate(rows):
+            for b in rows[i + 1:]:
+                if (
+                    a["kind"] != b["kind"]
+                    and abs(a["observed"] - b["observed"]) <= CORROBORATION_WINDOW_SECONDS
+                ):
+                    qualified[service] = [a["id"], b["id"]]
+                    break
+            if service in qualified:
+                break
+    dependencies = defaultdict(list)
+    for link in links:
+        child, parent = by_id.get(link["child_id"]), by_id.get(link["parent_id"])
+        if (
+            link["dependency"] in reachable
+            and link["dependency"] not in callers
+            and child and parent
+            and child["payload"].get("trace_id")
+        ):
+            dependencies[link["dependency"]].append((child, parent))
+    for service, pairs in dependencies.items():
+        for i, (child, parent) in enumerate(pairs):
+            for other, other_parent in pairs[i + 1:]:
+                if (
+                    child["payload"]["trace_id"] != other["payload"]["trace_id"]
+                    and abs(child["observed"] - other["observed"]) <= CORROBORATION_WINDOW_SECONDS
+                ):
+                    qualified[service] = [parent["id"], child["id"], other_parent["id"], other["id"]]
+                    break
+            if service in qualified:
+                break
+    if len(qualified) == 1:
+        service, citations = next(iter(qualified.items()))
+        return {
+            "status": "leading_candidate",
+            "service": service,
+            "reason": "Corroborated failure observations identify a leading service to investigate; causality remains unproven.",
+            "evidence_ids": citations,
+        }
+    return {
+        "status": "insufficient_evidence",
+        "service": None,
+        "reason": (
+            "Multiple services have corroborating failure observations; the evidence does not distinguish a single leading cause."
+            if qualified
+            else "No incident-linked service has sufficiently corroborating failure observations to identify a leading cause."
+        ),
+        "evidence_ids": list(dict.fromkeys(i for citations in qualified.values() for i in citations)),
+    }
+
+
+def apply_assessment(state):
+    """Apply the deterministic ceiling to every proposal, including model results.
+
+    Older interrupted checkpoints are assessed on resume without a migration.
+    A candidate rank or a model's own confidence must not override abstention.
+    """
+    assessment = state.get("causal_assessment") or assess_causality(
+        state["service"], state["evidence"], failed_trace_links(state["evidence"])
+    )
+    leading = assessment["service"]
+    hypotheses = []
+    for original in state["hypotheses"]:
+        h = dict(original)
+        if h["service"] != leading:
+            h["confidence"] = "insufficient evidence"
+            if h.get("basis") == "live_model":
+                h["cause"] = "Observed degradation; a specific causal mechanism is not sufficiently corroborated"
+        hypotheses.append(h)
+    hypotheses.sort(key=lambda h: h["service"] != leading)
+    return {**state, "causal_assessment": assessment, "hypotheses": hypotheses[:3]}
 
 
 class ModelHypothesis(BaseModel):
@@ -285,6 +410,9 @@ def validate_model(result, aliases, state, rejection_counts=None):
         rejection_counts[reason] = rejection_counts.get(reason, 0) + 1
 
     plausible_deploys = {d["id"] for d in state["deployments"] if d["plausible_precedent"]}
+    assessment = state.get("causal_assessment") or assess_causality(
+        state["service"], state["evidence"], failed_trace_links(state["evidence"])
+    )
     for h in result.hypotheses:
         cited = h.supporting_evidence + h.contradictory_evidence
         if len(set(cited)) != len(cited) or any(i not in aliases for i in cited):
@@ -311,8 +439,11 @@ def validate_model(result, aliases, state, rejection_counts=None):
         accepted.append(
             {
                 "service": h.service,
-                "cause": redact(h.cause),
-                "confidence": h.confidence,
+                "cause": (
+                    redact(h.cause) if h.service == assessment["service"]
+                    else "Observed degradation; a specific causal mechanism is not sufficiently corroborated"
+                ),
+                "confidence": h.confidence if h.service == assessment["service"] else "insufficient evidence",
                 "supporting_evidence": [r["id"] for r in supports],
                 "contradictory_evidence": [r["id"] for r in counters],
                 "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
@@ -323,11 +454,12 @@ def validate_model(result, aliases, state, rejection_counts=None):
 
 
 def rank(state):
-    baseline = state["hypotheses"]
-    fallback = {"provider": "deterministic_fallback", "tokens": 0, "live_hypotheses": 0}
-    # AWS customer observations never leave the private control plane for model ranking.
+    # Privacy guard precedes all model and evidence-shape processing.
     if any(r.get("source") in ("cloudwatch", "ecs", "bitbucket") for r in state.get("evidence", [])):
         return {**state, "usage": {"provider": "deterministic_aws_privacy", "tokens": 0, "live_hypotheses": 0}}
+    state = apply_assessment(state)
+    baseline = state["hypotheses"]
+    fallback = {"provider": "deterministic_fallback", "tokens": 0, "live_hypotheses": 0}
     if os.getenv("ARGUS_PROVIDER", "deterministic") == "deterministic":
         return {**state, "usage": {"provider": "deterministic_read_only", "tokens": 0, "live_hypotheses": 0}}
     local = os.getenv("ARGUS_PROVIDER") == "local_ollama"
@@ -436,9 +568,9 @@ def rank(state):
         for i, hypothesis in enumerate(baseline):
             baseline_order.setdefault(hypothesis["service"], i)
         combined.sort(key=lambda h: baseline_order.get(h["service"], len(baseline_order)))
-        return {
+        return apply_assessment({
             **state,
-            "hypotheses": combined[:3],
+            "hypotheses": combined,
             "usage": {
                 "provider": os.getenv("ARGUS_PROVIDER"),
                 "model": body["model"],
@@ -449,7 +581,7 @@ def rank(state):
                 "rejections": rejected,
                 "estimated_cost": None,
             },
-        }
+        })
     except Exception as exc:
         return {**state, "usage": {**usage, "error": type(exc).__name__}}
 
@@ -586,6 +718,7 @@ def investigate_external(tenant, incident_id, *, automatic=False):
         )
         if not row or row.ended is not None or row.state.get("_lease") != token or row.lease_until <= db.now():
             raise RuntimeError("Investigation lease lost")
+        state = apply_assessment(state)
         incident.evidence = state["evidence"]
         incident.hypotheses = state["hypotheses"]
         incident.affected = sorted({incident.service} | {h["service"] for h in incident.hypotheses})
@@ -594,18 +727,21 @@ def investigate_external(tenant, incident_id, *, automatic=False):
         if incident.status == "investigating":
             incident.status = "uncertain"
         incident.investigated = db.now()
-        incident.usage = {**state["usage"], "snapshot_at": state.get("snapshot_at", db.now())}
+        incident.usage = {
+            **state["usage"], "snapshot_at": state.get("snapshot_at", db.now()),
+            "causal_assessment": state["causal_assessment"],
+        }
         incident.timeline = list(incident.timeline) + [
             {
                 "stage": "operator_escalation",
                 "at": db.now(),
-                "detail": "Hypotheses require operator corroboration; no production remediation dispatched.",
+                "detail": state["causal_assessment"]["reason"] + " No production remediation dispatched.",
             }
         ]
         row.stage = "finished"
         row.ended = db.now()
         row.lease_until = 0
-        row.usage = state["usage"]
+        row.usage = incident.usage
         db.record_audit(
             s,
             tenant,
@@ -613,6 +749,7 @@ def investigate_external(tenant, incident_id, *, automatic=False):
             incident=incident_id,
             evidence_count=len(state["evidence"]),
             provider=state["usage"]["provider"],
+            causal_assessment=state["causal_assessment"]["status"],
         )
         s.commit()
         return incident

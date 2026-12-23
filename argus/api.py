@@ -164,7 +164,7 @@ class Search(BaseModel):
 
 
 def incident_dict(i):
-    return {
+    result = {
         k: getattr(i, k)
         for k in (
             "id",
@@ -186,6 +186,10 @@ def incident_dict(i):
             "usage",
         )
     }
+    # Additive/read-only field; historical records without a new assessment
+    # deliberately remain unassessed, not retrospectively labelled.
+    result["causal_assessment"] = (i.usage or {}).get("causal_assessment")
+    return result
 
 
 def scoped(s, tenant, id):

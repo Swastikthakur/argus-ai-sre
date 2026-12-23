@@ -38,6 +38,8 @@ def test_real_incident_lifecycle(client):
     assert result.status_code == 200, result.text
     assert result.json()["root_cause"] == "payments"
     assert result.json()["status"] == "awaiting_approval"
+    assert result.json()["causal_assessment"]["status"] == "observed_origin"
+    assert result.json()["causal_assessment"]["service"] == "payments"
     assert result.json()["hypotheses"][0]["supporting_evidence"]
     assert client.post("/v1/traffic", headers=h, json={"count": 1}).json()["requests"][0]["ok"] is False
     approval = client.get("/v1/approvals", headers=h).json()[0]
@@ -352,3 +354,25 @@ def test_verification_uses_exact_roundtrip_lease(client, monkeypatch):
 
     monkeypatch.setattr(actions, "generate_traffic", inspect_lease)
     assert client.post(f"/v1/approvals/{approval['id']}", headers=h, json={"action": "approve"}).json()["recovered"]
+
+
+def test_competing_demo_origins_cannot_create_remediation(client):
+    from sqlalchemy import select
+
+    h = auth(client)
+    client.post("/v1/faults", headers=h, json={"service": "payments", "kind": "service_crash", "duration": 120})
+    iid = client.post("/v1/traffic", headers=h, json={"count": 1}).json()["incidents"][0]
+    with db.Session() as s:
+        incident = s.get(db.Incident, iid)
+        alert = s.scalar(select(db.Alert).where(db.Alert.incident_id == iid))
+        trace = s.get(db.Span, alert.span_id)
+        s.add(db.Span(tenant=incident.tenant, trace_id=trace.trace_id, parent_id=trace.parent_id,
+                      service="inventory", path="/fixture", started=trace.started, duration_ms=10,
+                      status=503, origin_error=True, code="service_crash"))
+        s.commit()
+    result = client.post(f"/v1/incidents/{iid}/investigate", headers=h).json()
+    assert result["status"] == "uncertain"
+    assert result["root_cause"] is None
+    assert result["causal_assessment"]["status"] == "insufficient_evidence"
+    assert all(h["confidence"] == "insufficient evidence" for h in result["hypotheses"])
+    assert client.get("/v1/approvals", headers=h).json() == []
