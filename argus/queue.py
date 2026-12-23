@@ -42,4 +42,8 @@ def worker():
     db.init_db()
     while True:
         process_jobs()
-        time.sleep(1)
+        if not os.getenv("ARGUS_PUBLIC_DEMO") == "1":
+            from argus.production import sweep
+
+            sweep()
+        time.sleep(3)

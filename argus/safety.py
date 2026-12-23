@@ -47,6 +47,10 @@ SLOW = {
     "downstream_timeout",
 }
 INTERNAL_KEY = os.getenv("ARGUS_INTERNAL_KEY", "local-development-only")
+if os.getenv("ARGUS_PRODUCTION") == "1" and (
+    len(INTERNAL_KEY) < 32 or INTERNAL_KEY in ("local-development-only", "local-compose-isolated-demo-key")
+):
+    raise RuntimeError("Production mode requires a unique internal connector secret.")
 
 
 def digest(token: str) -> str:
@@ -79,13 +83,16 @@ def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
         if workspace is not None and workspace.created > db.now() - 86400:
             return workspace.id, "operator"
         token = s.get(db.AccessToken, digest(authorization[7:]))
-        if token and token.expires > db.now():
+        if token and not token.revoked and token.expires > db.now():
             return token.tenant, token.role
         raise HTTPException(401, "Invalid or expired session")
 
 
 def actor(authorization: str = Header(default="")) -> str:
-    return session_actor(authorization)[0]
+    tenant, role = session_actor(authorization)
+    if role not in ("operator", "viewer", "approver"):
+        raise HTTPException(403, "Workspace access role required")
+    return tenant
 
 
 def operator(authorization: str = Header(default="")) -> str:
@@ -95,13 +102,28 @@ def operator(authorization: str = Header(default="")) -> str:
     return tenant
 
 
-def viewer_token(tenant: str):
+def scoped_token(tenant: str, role: str, ttl: int = 86400):
+    if role not in ("viewer", "connector", "approver"):
+        raise ValueError("Invalid access role")
     raw = secrets.token_urlsafe(36)
     with db.Session() as s:
-        s.add(db.AccessToken(digest=digest(raw), tenant=tenant, role="viewer", expires=db.now() + 86400))
-        db.record_audit(s, tenant, "viewer.created")
+        s.add(db.AccessToken(digest=digest(raw), tenant=tenant, role=role, expires=db.now() + ttl))
+        db.record_audit(s, tenant, "access_token.created", role=role)
         s.commit()
     return raw
+
+
+def viewer_token(tenant: str):
+    return scoped_token(tenant, "viewer")
+
+
+def connector_actor(authorization: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization)
+    if role != "connector":
+        raise HTTPException(403, "Connector role required")
+    if os.getenv("ARGUS_PUBLIC_DEMO") == "1":
+        raise HTTPException(403, "External connectors disabled in public demo")
+    return tenant
 
 
 def assert_internal(key: str, tenant: str) -> None:

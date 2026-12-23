@@ -1,0 +1,89 @@
+# Apply only after replacing image, namespace and approved endpoint.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: argus-collector
+  namespace: staging
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: argus-observe-pods
+  namespace: staging
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: argus-observe-pods
+  namespace: staging
+subjects:
+  - kind: ServiceAccount
+    name: argus-collector
+    namespace: staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: argus-observe-pods
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argus-collector
+  namespace: staging
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: argus-collector
+  template:
+    metadata:
+      labels:
+        app: argus-collector
+    spec:
+      serviceAccountName: argus-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: argus-backend:local
+          command: ["python", "-m", "connectors.collector"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          env:
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+            - name: ARGUS_MONITOR_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: ARGUS_CONTROL_URL
+              valueFrom:
+                secretKeyRef:
+                  name: argus-connector
+                  key: control-url
+            - name: ARGUS_CONNECTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: argus-connector
+                  key: token
+            - name: ARGUS_MONITOR_PROMETHEUS_URL
+              value: "http://prometheus.monitoring.svc.cluster.local:9090"
+            - name: ARGUS_MONITOR_LOKI_URL
+              value: "http://loki.monitoring.svc.cluster.local:3100"

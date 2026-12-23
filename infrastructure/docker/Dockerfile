@@ -4,6 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 COPY pyproject.toml ./
 COPY argus argus
 COPY packages packages
+COPY connectors connectors
 COPY docs docs
 RUN pip install --no-cache-dir '.[observability]'
 RUN useradd --create-home --uid 10001 argus

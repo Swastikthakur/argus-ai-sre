@@ -79,8 +79,10 @@ class Incident(Base):
     __tablename__ = "incidents"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
-    service: Mapped[str] = mapped_column(String(32), index=True)
+    service: Mapped[str] = mapped_column(String(63), index=True)
     title: Mapped[str] = mapped_column(String(180))
+    source: Mapped[str] = mapped_column(String(20), default="demo")
+    namespace: Mapped[str | None] = mapped_column(String(63), nullable=True)
     severity: Mapped[str] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(32), default="open", index=True)
     detected: Mapped[float] = mapped_column(Float, default=now)
@@ -228,6 +230,8 @@ def record_audit(session, tenant: str, event_name: str, **payload):
 class AccessToken(Base):
     __tablename__ = "access_tokens"
     digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    id: Mapped[str] = mapped_column(String(36), unique=True, default=uid)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
     tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
     role: Mapped[str] = mapped_column(String(20))
     expires: Mapped[float] = mapped_column(Float)
@@ -274,6 +278,59 @@ class IncidentMemory(Base):
     embedding: Mapped[list] = mapped_column(Embedding)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
     created: Mapped[float] = mapped_column(Float, default=now)
+
+
+class MonitoredService(Base):
+    __tablename__ = "monitored_services"
+    __table_args__ = (UniqueConstraint("tenant", "namespace", "name"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    namespace: Mapped[str] = mapped_column(String(63))
+    name: Mapped[str] = mapped_column(String(63))
+    last_seen: Mapped[float] = mapped_column(Float, default=now)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class SLOPolicy(Base):
+    __tablename__ = "slo_policies"
+    __table_args__ = (UniqueConstraint("tenant", "namespace", "service"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    namespace: Mapped[str] = mapped_column(String(63))
+    service: Mapped[str] = mapped_column(String(63))
+    created: Mapped[float] = mapped_column(Float, default=now)
+    objective: Mapped[float] = mapped_column(Float, default=0.99)
+    minimum_requests: Mapped[int] = mapped_column(Integer, default=20)
+    missing_after: Mapped[int] = mapped_column(Integer, default=180)
+    maintenance_until: Mapped[float] = mapped_column(Float, default=0)
+    escalate_after: Mapped[int] = mapped_column(Integer, default=900)
+
+
+class ExternalSignal(Base):
+    __tablename__ = "connector_signals"
+    __table_args__ = (UniqueConstraint("tenant", "external_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    external_id: Mapped[str] = mapped_column(String(128))
+    source: Mapped[str] = mapped_column(String(32))
+    kind: Mapped[str] = mapped_column(String(32))
+    namespace: Mapped[str] = mapped_column(String(63))
+    service: Mapped[str] = mapped_column(String(63), index=True)
+    observed: Mapped[float] = mapped_column(Float, index=True)
+    received: Mapped[float] = mapped_column(Float, default=now)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
+class ExternalAlert(Base):
+    __tablename__ = "external_alerts"
+    __table_args__ = (UniqueConstraint("tenant", "fingerprint"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), index=True)
+    fingerprint: Mapped[str] = mapped_column(String(160))
+    incident_id: Mapped[str] = mapped_column(ForeignKey("incidents.id"), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="firing")
+    last_seen: Mapped[float] = mapped_column(Float, default=now)
+    escalated: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 configure()

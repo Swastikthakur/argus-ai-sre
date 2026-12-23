@@ -10,3 +10,25 @@ Initial measured local results:
 - Three live Groq provider attempts: the payments case produced a grounded Groq hypothesis; inventory returned ungrounded model evidence and used the deterministic fallback; notification backlog hit an HTTP provider error and used fallback. All three identified the expected component, but only one was a first-pass live-provider result. See [raw live-provider results](live-provider-results.json). Two targeted retries with short citation aliases both produced grounded Groq hypotheses matching the expected components. Report first-pass 1/3 separately; 3/3 distinct components eventually received correct grounded live-provider results.
 
 - GitHub run 51308979720 passed frontend and evaluation jobs. Its actual distributed Compose smoke test also passed: payment root cause, verified recovery, seven collected traces, real PostgreSQL and Redis connections, and Prometheus returned scrape data. The overall run was not green because MyPy and the browser test locator failed. Both defects were corrected; a new CI run is required.
+
+## Verified distributed CI
+[Run 51310138527](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51310138527)
+passed all four jobs: backend tests, typing, security checks, frontend type
+checks, Vitest, fresh build and npm audit, distributed Compose/browser workflow,
+and an evaluation sample. The distributed smoke explicitly verified Jaeger
+trace retrieval, Loki log retrieval, Prometheus scrape query, PostgreSQL
+pgvector extension and Redis. These are real local containers on the CI runner;
+not external customer production infrastructure.
+
+## Production monitoring implementation
+The self-hosted control plane now accepts authenticated, redacted Kubernetes,
+Prometheus, Loki, Alertmanager, OTLP JSON and GitHub observations. Per-service
+SLO policies pair 5m/1h and 30m/6h burn windows, use a robust historical median
+and median absolute deviation baseline with a minimum sample count, deduplicate
+alerts, correlate incidents, honor maintenance windows and detect missing
+telemetry. Alert recovery is distinguished from operator-verified recovery.
+External investigations are read-only and never invoke demo remediation.
+The 17-test local suite includes alert lifecycle, tenant and connector
+separation, dynamic baseline, redaction, and never-seen service telemetry.
+Live customer staging validation, production identity, independent security
+review, production rollback and real company pilot remain release gates.

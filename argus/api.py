@@ -13,7 +13,28 @@ from sqlalchemy.exc import OperationalError
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
 from argus import db
-from argus.safety import actor, operator, viewer_token, create_workspace, inject, SERVICES, DEPENDENCIES, FAULTS
+from argus.safety import (
+    actor,
+    operator,
+    viewer_token,
+    scoped_token,
+    connector_actor,
+    create_workspace,
+    inject,
+    SERVICES,
+    DEPENDENCIES,
+    FAULTS,
+)
+from argus.production import (
+    Batch,
+    PolicyInput,
+    ensure_configured,
+    ingest,
+    install_policy,
+    inventory,
+    signal_list,
+    sweep,
+)
 from argus.demo import generate_traffic
 from argus.knowledge import seed, retrieve
 from packages.telemetry.collect import spans, serial, aggregate
@@ -88,6 +109,8 @@ def incident_dict(i):
             "investigated",
             "recovered",
             "root_cause",
+            "source",
+            "namespace",
             "evidence",
             "hypotheses",
             "timeline",
@@ -227,7 +250,11 @@ def incident(id: str, tenant=Depends(actor)):
 @app.post("/v1/incidents/{id}/investigate")
 def investigate_route(id: str, tenant=Depends(operator)):
     with db.Session() as s:
-        scoped(s, tenant, id)
+        incident = scoped(s, tenant, id)
+        if incident.source == "external":
+            from argus.external_investigation import investigate_external
+
+            return incident_dict(investigate_external(tenant, id))
         workspace = s.get(db.Workspace, tenant)
         if workspace is None or workspace.emergency:
             raise HTTPException(409, "Emergency stop is active")
@@ -402,3 +429,97 @@ def diagnostics(tenant=Depends(actor)):
         db.record_audit(s, tenant, "diagnostics.checked")
         s.commit()
     return result
+
+
+@app.post("/v1/auth/connector", status_code=201)
+def create_connector(tenant=Depends(operator)):
+    ensure_configured()
+    return {
+        "token": scoped_token(tenant, "connector", 86400 * 30),
+        "role": "connector",
+        "expires_in_seconds": 86400 * 30,
+    }
+
+
+@app.get("/v1/auth/tokens")
+def access_tokens(tenant=Depends(operator)):
+    with db.Session() as s:
+        rows = s.scalars(select(db.AccessToken).where(db.AccessToken.tenant == tenant).limit(100))
+        return [{"id": r.id, "role": r.role, "expires": r.expires, "revoked": r.revoked} for r in rows]
+
+
+@app.post("/v1/auth/tokens/{token_id}/revoke")
+def revoke_token(token_id: str, tenant=Depends(operator)):
+    with db.Session() as s:
+        row = s.scalar(
+            select(db.AccessToken)
+            .where(db.AccessToken.id == token_id, db.AccessToken.tenant == tenant)
+            .with_for_update()
+        )
+        if row is None:
+            raise HTTPException(404, "Token not found")
+        row.revoked = True
+        db.record_audit(s, tenant, "access_token.revoked", token_id=token_id, role=row.role)
+        s.commit()
+    return {"revoked": True}
+
+
+@app.post("/v1/monitor/policy", status_code=201)
+def policy(body: PolicyInput, tenant=Depends(operator)):
+    return {"id": install_policy(tenant, body)}
+
+
+@app.get("/v1/monitor/services")
+def monitor_services(tenant=Depends(actor)):
+    ensure_configured()
+    return inventory(tenant)
+
+
+@app.get("/v1/monitor/signals")
+def monitor_signals(namespace: str | None = None, service: str | None = None, tenant=Depends(actor)):
+    ensure_configured()
+    return signal_list(tenant, namespace, service)
+
+
+@app.post("/v1/monitor/ingest")
+def monitor_ingest(body: Batch, tenant=Depends(connector_actor)):
+    return ingest(tenant, body)
+
+
+@app.post("/v1/monitor/sweep")
+def monitor_sweep(tenant=Depends(operator)):
+    ensure_configured()
+    return {"incidents": sweep(tenant)}
+
+
+@app.post("/v1/otlp/traces")
+async def otlp_traces(request: Request, namespace: str, tenant=Depends(connector_actor)):
+    from argus.production import otlp_json_signals
+
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        raise HTTPException(415, "OTLP JSON only; configure the collector HTTP JSON exporter")
+    raw = await request.body()
+    if len(raw) > 1_000_000:
+        raise HTTPException(413, "OTLP payload exceeds limit")
+    try:
+        rows = otlp_json_signals(json.loads(raw), namespace)
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "Invalid OTLP payload")
+    if not rows:
+        return {"partialSuccess": {"rejectedSpans": 0}}
+    result = ingest(tenant, Batch(signals=rows))
+    return {"partialSuccess": {"rejectedSpans": 0}, "accepted": result["accepted"]}
+
+
+@app.post("/v1/monitor/alertmanager")
+async def alertmanager_webhook(request: Request, tenant=Depends(connector_actor)):
+    from argus.production import alertmanager_signals
+
+    raw = await request.body()
+    if len(raw) > 250000:
+        raise HTTPException(413, "Alert payload too large")
+    try:
+        rows = alertmanager_signals(json.loads(raw))
+    except (ValueError, TypeError, AttributeError):
+        raise HTTPException(422, "Invalid Alertmanager payload")
+    return ingest(tenant, Batch(signals=rows)) if rows else {"accepted": 0, "duplicates": 0, "incidents": []}

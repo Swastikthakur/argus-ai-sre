@@ -18,7 +18,7 @@ observability = ["opentelemetry-sdk>=1.30,<2","opentelemetry-exporter-otlp-proto
 semantic = ["sentence-transformers>=4,<6"]
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["argus*","packages*"]
+include = ["argus*","packages*","connectors*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 [tool.ruff]
