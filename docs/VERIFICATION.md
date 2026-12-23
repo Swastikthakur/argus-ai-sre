@@ -32,3 +32,5 @@ The 17-test local suite includes alert lifecycle, tenant and connector
 separation, dynamic baseline, redaction, and never-seen service telemetry.
 Live customer staging validation, production identity, independent security
 review, production rollback and real company pilot remain release gates.
+
+- Enterprise identity and audit chain: the local 19-test suite verifies signed RS256 token validation, wrong audience/expiration/unmapped subject rejection, authorization, and tampering detection with a test HMAC key. No actual corporate IdP has been contacted. CI also now captures real browser images/video and exercises a disposable PostgreSQL backup/restore; those checks must pass before claiming results.

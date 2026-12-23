@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import hmac
+import json
 import time
 import uuid
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint, create_engine, event
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    event,
+    select,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session as SASession, mapped_column, sessionmaker
 from sqlalchemy.engine import Engine
 from typing import Any
@@ -190,6 +205,17 @@ class Audit(Base):
     payload: Mapped[dict] = mapped_column(JSON, default=dict)
     created: Mapped[float] = mapped_column(Float, default=now)
 
+    previous_hash: Mapped[str] = mapped_column(String(64), default="")
+    event_hash: Mapped[str] = mapped_column(String(64), default="")
+    sequence: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AuditHead(Base):
+    __tablename__ = "audit_heads"
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
+    sequence: Mapped[int] = mapped_column(Integer, default=0)
+    event_hash: Mapped[str] = mapped_column(String(64), default="")
+
 
 engine: Engine
 Session: sessionmaker[SASession]
@@ -223,8 +249,70 @@ def init_db():
     Base.metadata.create_all(engine)
 
 
+def audit_digest(tenant, sequence, previous, event_name, payload, created):
+    encoded = json.dumps(
+        [tenant, sequence, previous, event_name, payload, created],
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode()
+    key = os.getenv("ARGUS_AUDIT_KEY")
+    return hmac.new(key.encode(), encoded, hashlib.sha256).hexdigest() if key else hashlib.sha256(encoded).hexdigest()
+
+
 def record_audit(session, tenant: str, event_name: str, **payload):
-    session.add(Audit(tenant=tenant, event=event_name, payload=payload))
+    session.flush()
+    head = session.scalar(select(AuditHead).where(AuditHead.tenant == tenant).with_for_update())
+    if head is None:
+        # The workspace's initial audited transaction creates its head.
+        head = AuditHead(tenant=tenant, sequence=0, event_hash="")
+        session.add(head)
+        session.flush()
+    created = now()
+    sequence = head.sequence + 1
+    digest = audit_digest(tenant, sequence, head.event_hash, event_name, payload, created)
+    session.add(
+        Audit(
+            tenant=tenant,
+            event=event_name,
+            payload=payload,
+            created=created,
+            previous_hash=head.event_hash,
+            event_hash=digest,
+            sequence=sequence,
+        )
+    )
+    head.sequence = sequence
+    head.event_hash = digest
+    session.flush()
+
+
+def verify_audit(tenant):
+    with Session() as session:
+        head = session.get(AuditHead, tenant)
+        sequence, previous, legacy = 0, "", 0
+        for row in session.scalars(select(Audit).where(Audit.tenant == tenant).order_by(Audit.id)):
+            if row.sequence == 0 and not row.event_hash:
+                legacy += 1
+                continue
+            sequence += 1
+            expected = audit_digest(tenant, sequence, previous, row.event, row.payload, row.created)
+            if (
+                row.sequence != sequence
+                or row.previous_hash != previous
+                or not hmac.compare_digest(expected, row.event_hash)
+            ):
+                return {"valid": False, "checked": sequence - 1, "legacy_unsigned": legacy}
+            previous = row.event_hash
+        valid = (head is None and sequence == 0) or (
+            head is not None and head.sequence == sequence and head.event_hash == previous
+        )
+        return {
+            "valid": valid,
+            "checked": sequence,
+            "legacy_unsigned": legacy,
+            "mode": "hmac-sha256" if os.getenv("ARGUS_AUDIT_KEY") else "sha256-demo",
+        }
 
 
 class AccessToken(Base):

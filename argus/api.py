@@ -15,7 +15,10 @@ from sqlalchemy import select, func
 from argus import db
 from argus.safety import (
     actor,
+    session_actor,
     operator,
+    approver,
+    require_lab,
     viewer_token,
     scoped_token,
     connector_actor,
@@ -45,6 +48,9 @@ from packages.remediation.actions import decide, emergency_stop, verify_recovery
 
 @asynccontextmanager
 async def lifespan(app):
+    from argus.identity import assert_production_config
+
+    assert_production_config()
     db.init_db()
     yield
 
@@ -152,7 +158,16 @@ def config():
         "mode": os.getenv("ARGUS_DEMO_MODE", "embedded"),
         "faults": FAULTS,
         "public": os.getenv("ARGUS_PUBLIC_DEMO") == "1",
+        "production": os.getenv("ARGUS_PRODUCTION") == "1",
     }
+
+
+@app.get("/v1/auth/me")
+def identity(session=Depends(session_actor)):
+    tenant, role = session
+    if role == "connector":
+        raise HTTPException(403, "Connector credentials do not authorize workspace access")
+    return {"workspace_id": tenant, "role": role}
 
 
 @app.post("/v1/auth/demo", status_code=201)
@@ -164,6 +179,8 @@ def demo():
 
 @app.post("/v1/auth/viewer", status_code=201)
 def viewer(tenant=Depends(operator)):
+    if os.getenv("ARGUS_PRODUCTION") == "1":
+        raise HTTPException(403, "Viewer access is controlled by enterprise identity")
     return {"token": viewer_token(tenant), "role": "viewer"}
 
 
@@ -187,6 +204,7 @@ def services(tenant=Depends(actor)):
 
 @app.post("/v1/traffic")
 async def traffic(body: Traffic, tenant=Depends(operator)):
+    require_lab()
     with db.Session() as s:
         workspace = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
         if workspace is None or workspace.emergency:
@@ -201,6 +219,7 @@ async def traffic(body: Traffic, tenant=Depends(operator)):
 
 @app.post("/v1/faults", status_code=201)
 def faults(body: FaultInput, tenant=Depends(operator)):
+    require_lab()
     return {"id": inject(tenant, body.service, body.kind, body.duration, body.intensity)}
 
 
@@ -223,6 +242,7 @@ def list_faults(tenant=Depends(actor)):
 
 @app.post("/v1/detect")
 def scan(tenant=Depends(operator)):
+    require_lab()
     return {"incidents": detect(tenant)}
 
 
@@ -251,13 +271,15 @@ def incident(id: str, tenant=Depends(actor)):
 def investigate_route(id: str, tenant=Depends(operator)):
     with db.Session() as s:
         incident = scoped(s, tenant, id)
-        if incident.source == "external":
-            from argus.external_investigation import investigate_external
-
-            return incident_dict(investigate_external(tenant, id))
+        external = incident.source == "external"
         workspace = s.get(db.Workspace, tenant)
         if workspace is None or workspace.emergency:
             raise HTTPException(409, "Emergency stop is active")
+    if external:
+        from argus.external_investigation import investigate_external
+
+        return incident_dict(investigate_external(tenant, id))
+    require_lab()
     return incident_dict(investigate(tenant, id))
 
 
@@ -271,7 +293,7 @@ def approvals(tenant=Depends(actor)):
 
 
 @app.post("/v1/approvals/{id}")
-async def approve(id: str, body: Decision, tenant=Depends(operator)):
+async def approve(id: str, body: Decision, tenant=Depends(approver)):
     return await decide(tenant, id, body.action)
 
 
@@ -353,6 +375,11 @@ def postmortems(tenant=Depends(actor)):
             for r in s.scalars(select(db.Incident).where(db.Incident.tenant == tenant))
             if r.postmortem
         ]
+
+
+@app.get("/v1/audit/verify")
+def verify_audit_route(tenant=Depends(actor)):
+    return db.verify_audit(tenant)
 
 
 @app.get("/v1/audit")

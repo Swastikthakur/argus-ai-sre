@@ -6,6 +6,8 @@ COPY argus argus
 COPY packages packages
 COPY connectors connectors
 COPY docs docs
+COPY infrastructure/alembic.ini infrastructure/alembic.ini
+COPY infrastructure/migrations infrastructure/migrations
 RUN pip install --no-cache-dir '.[observability]'
 RUN useradd --create-home --uid 10001 argus
 USER argus

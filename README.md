@@ -29,7 +29,7 @@ The full Compose profile uses independently running HTTP services, PostgreSQL/pg
 
 ## Measured results
 
-**105 measured fault variants**, 17 local backend tests; the initial 11-test suite measured 81% overall statement coverage. The constrained embedded evaluation achieved 100% root-component identification and verified recovery against the known synthetic faults; this is not a production or live-LLM accuracy claim.
+**105 measured fault variants**, 19 local backend tests; the initial 11-test suite measured 81% overall statement coverage. The constrained embedded evaluation achieved 100% root-component identification and verified recovery against the known synthetic faults; this is not a production or live-LLM accuracy claim.
 
 See [actual evaluation results](docs/evaluation-results.json) and [verification](docs/VERIFICATION.md). Results are synthetic test measurements, not production reliability or real-LLM accuracy guarantees.
 
@@ -39,6 +39,6 @@ Authenticated external telemetry, multiwindow SLO burn alerts, robust dynamic ba
 
 ## Safety and limitations
 
-Every fault is scoped to an isolated demo workspace and automatically expires. Destructive external actions and production credentials are prohibited. Tokens are hashed, viewer roles cannot mutate, and approval must precede remediation. The emergency stop clears active demo faults and blocks further traffic/actions. See [security policy](SECURITY.md), [known limitations](docs/FEATURES.md) and [deployment guide](docs/DEPLOYMENT.md).
+Every fault is scoped to an isolated demo workspace and automatically expires. Destructive external actions and production credentials are prohibited. Tokens are hashed and scoped credentials are revocable. Optional enterprise OIDC enforces explicit roles. Audit integrity is verifiable with HMAC when a signing secret is configured. Approval precedes remediation. The emergency stop clears active demo faults and blocks further traffic/actions. See [security policy](SECURITY.md), [known limitations](docs/FEATURES.md) and [deployment guide](docs/DEPLOYMENT.md).
 
 MIT licensed.

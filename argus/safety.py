@@ -58,6 +58,8 @@ def digest(token: str) -> str:
 
 
 def create_workspace():
+    if os.getenv("ARGUS_PRODUCTION") == "1":
+        raise HTTPException(403, "Anonymous workspaces disabled in production")
     token = secrets.token_urlsafe(36)
     with db.Session() as s:
         if (
@@ -78,14 +80,25 @@ def create_workspace():
 def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Bearer token required")
+    production = os.getenv("ARGUS_PRODUCTION") == "1"
+    raw = authorization[7:]
     with db.Session() as s:
-        workspace = s.scalar(select(db.Workspace).where(db.Workspace.token_hash == digest(authorization[7:])))
-        if workspace is not None and workspace.created > db.now() - 86400:
-            return workspace.id, "operator"
-        token = s.get(db.AccessToken, digest(authorization[7:]))
-        if token and not token.revoked and token.expires > db.now():
+        if not production:
+            workspace = s.scalar(select(db.Workspace).where(db.Workspace.token_hash == digest(raw)))
+            if workspace is not None and workspace.created > db.now() - 86400:
+                return workspace.id, "operator"
+        token = s.get(db.AccessToken, digest(raw))
+        if token and not token.revoked and token.expires > db.now() and (not production or token.role == "connector"):
             return token.tenant, token.role
-        raise HTTPException(401, "Invalid or expired session")
+    if production:
+        from argus.identity import authenticate
+
+        tenant, role = authenticate(raw)
+        with db.Session() as s:
+            if s.get(db.Workspace, tenant) is None:
+                raise HTTPException(403, "Workspace not provisioned")
+        return tenant, role
+    raise HTTPException(401, "Invalid or expired session")
 
 
 def actor(authorization: str = Header(default="")) -> str:
@@ -100,6 +113,18 @@ def operator(authorization: str = Header(default="")) -> str:
     if role != "operator":
         raise HTTPException(403, "Operator role required")
     return tenant
+
+
+def approver(authorization: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization)
+    if role != ("approver" if os.getenv("ARGUS_PRODUCTION") == "1" else "operator"):
+        raise HTTPException(403, "Approval role required")
+    return tenant
+
+
+def require_lab():
+    if os.getenv("ARGUS_PRODUCTION") == "1":
+        raise HTTPException(403, "Synthetic fault controls disabled in enterprise mode")
 
 
 def scoped_token(tenant: str, role: str, ttl: int = 86400):

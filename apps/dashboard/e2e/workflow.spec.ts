@@ -1,6 +1,7 @@
 import {test,expect} from "@playwright/test";
-test("real observed incident, investigation and approved recovery",async({page})=>{
+test("real observed incident, investigation and approved recovery",async({page},testInfo)=>{
  await page.goto("/");
+ await page.screenshot({path:testInfo.outputPath("01-landing.png")});
  await page.getByRole("button",{name:"Launch laboratory"}).click();
  await expect(page.getByRole("region",{name:"Guided tour"})).toBeVisible({timeout:30000});
  await page.getByRole("button",{name:"Next screen"}).click();
@@ -15,13 +16,17 @@ test("real observed incident, investigation and approved recovery",async({page})
  await page.getByRole("button",{name:"Inspect detected incident"}).click();
  await page.getByRole("button",{name:"Investigate",exact:true}).click();
  await expect(page.getByText("payments · elevated error rate")).toBeVisible({timeout:45000});
+ await page.screenshot({path:testInfo.outputPath("02-investigation.png"),fullPage:true});
  await page.getByRole("button",{name:"Review remediation"}).click();
+ await page.screenshot({path:testInfo.outputPath("03-approval.png"),fullPage:true});
  await page.getByRole("button",{name:"Approve demo action"}).click();
  await expect(page.getByText("approved",{exact:true})).toBeVisible({timeout:45000});
  await page.getByRole("button",{name:"Postmortems",exact:true}).click();
  await expect(page.getByText("verified",{exact:true})).toBeVisible({timeout:30000});
+ await page.screenshot({path:testInfo.outputPath("04-postmortem.png"),fullPage:true});
  await page.getByRole("button",{name:"Topology",exact:true}).click();
  await expect(page.locator(".service-node").first()).toBeVisible();
+ await page.screenshot({path:testInfo.outputPath("05-topology.png"),fullPage:true});
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
 });

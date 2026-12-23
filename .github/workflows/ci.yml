@@ -40,8 +40,13 @@ jobs:
         with: {node-version: '22'}
       - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
         working-directory: apps/dashboard
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: actual-browser-walkthrough,path: apps/dashboard/test-results}
       - run: docker compose exec -T redis redis-cli ping
       - run: docker compose exec -T postgres psql -U argus -d argus -c "SELECT extname FROM pg_extension WHERE extname='vector';"
+      - name: Verify database backup and restore
+        run: bash scripts/backup_restore_smoke.sh
       - if: always()
         run: docker compose logs --tail=100
       - if: always()
