@@ -291,3 +291,31 @@ def test_browser_pkce_exchange_requires_private_config_and_verifies_subject(ente
     assert client.get(path + "/config").status_code == 503
     monkeypatch.setenv("ARGUS_PUBLIC_DEMO", "1")
     assert client.get(path + "/config").status_code == 403
+
+
+def test_private_declared_topology_is_not_runtime_evidence(enterprise):
+    client, headers = enterprise
+    first = organization(client, headers, "alice", "First")
+    second = organization(client, headers, "other-owner", "Other")
+    ws, other_ws = first["workspaces"][0]["id"], second["workspaces"][0]["id"]
+    invited = invite(client, headers, first["id"], "alice", "viewer", "viewer")
+    assert accept(client, headers, "viewer", invited["token"]).status_code == 200
+    path = "/v1/monitor/topology/declared"
+    graph = {
+        "nodes": [
+            {"namespace": "prod", "service": "app", "kind": "application"},
+            {"namespace": "prod", "service": "db", "kind": "database"},
+        ],
+        "edges": [{"source": "prod/app", "target": "prod/db", "relation": "stores"}],
+    }
+    assert client.post(path, headers=headers("viewer", ws), json=graph).status_code == 403
+    result = client.post(path, headers=headers("alice", ws), json=graph)
+    assert result.status_code == 200 and result.json()["provenance"] == "operator-declared"
+    assert client.get(path, headers=headers("viewer", ws)).json()["edges"] == graph["edges"]
+    assert client.get(path, headers=headers("other-owner", other_ws)).json()["edges"] == []
+    assert client.get(path, headers=headers("other-owner", ws)).status_code == 403
+    assert client.get("/v1/monitor/signals", headers=headers("alice", ws)).json() == []
+    invalid = {**graph, "edges": [{"source": "prod/app", "target": "prod/unconfigured", "relation": "calls"}]}
+    assert client.post(path, headers=headers("alice", ws), json=invalid).status_code == 422
+    assert client.get(path, headers=headers("alice", ws)).json()["edges"] == graph["edges"]
+    assert client.get("/v1/audit/verify", headers=headers("alice", ws)).json()["valid"]

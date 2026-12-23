@@ -28,3 +28,5 @@
 .graph .react-flow__minimap{margin:8px;border:1px solid #3c6586;border-radius:5px;overflow:hidden;background:#122235!important;box-shadow:0 3px 12px #0006}.graph .react-flow__minimap-node{opacity:1;fill-opacity:1;stroke-opacity:1}.graph .react-flow__minimap-mask{stroke:#90d6ff}.graph .react-flow__minimap svg{display:block}
 
 .graph-minimap{width:106px;height:76px;background:#122235;border:1px solid #51789c;border-radius:5px;display:block;padding:3px;box-shadow:0 4px 14px #0005}
+
+.enterprise .external-graph .service-node.declared-node{border-style:dashed!important;border-color:#a5a7ba!important}.graph-legend i.declared-edge{background:transparent;border-top:2px dashed #a5a7ba}.enterprise-form textarea{font-family:ui-monospace,monospace;min-height:160px;resize:vertical;color:inherit;background:#0d1927;border:1px solid #31495e;padding:10px;border-radius:8px}

@@ -154,6 +154,8 @@ def test_end_to_end_isolated_pilot(config, tmp_path, monkeypatch):
             incidents = api.get("/v1/incidents", headers=headers).json()
             assert len(incidents) == 1 and incidents[0]["source"] == "external"
             assert api.get("/v1/monitor/signals", headers=other).json() == []
+            assert api.get("/v1/monitor/policies", headers=other).json() == []
+            assert api.get("/v1/monitor/policies", headers=headers).json()[0]["objective"] == 0.99
             assert api.get("/v1/infrastructure/connectors", headers=other).json() == []
             assert api.get("/v1/approvals", headers=headers).json() == []
             assert not api.get("/v1/monitor/services", headers=other).json()

@@ -68,3 +68,14 @@ test("private AWS inventory distinguishes observations and missing data",async({
  await expect(page.getByText("Missing observations: MemoryUtilization. Unknown is not healthy.",{exact:true})).toBeVisible();
  await expect(page.getByRole("button",{name:"Staging actions",exact:true})).toHaveCount(0);
 });
+
+test("declared dependency graph stays visibly distinct from observed traces",async({page})=>{
+ const map={provenance:"operator-declared",updated:1800000000,nodes:[{namespace:"pilot",service:"gateway",kind:"application"},{namespace:"pilot",service:"storage",kind:"database"}],edges:[{source:"pilot/gateway",target:"pilot/storage",relation:"stores"}]};
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-owner",can_create_organization:true,organizations:[{id:"org",name:"Fixture",role:"owner",workspaces:[{id:"ws",name:"Private",environment:"production",role:"operator"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));await page.route("**/backend/v1/monitor/signals",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/topology/declared",r=>r.fulfill({json:map}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.getByText("Declared dependency (unverified)",{exact:true})).toBeVisible();await expect(page.locator(".declared-node")).toHaveCount(2);
+ await expect(page.getByText("0 / 1",{exact:true})).toBeVisible();
+});

@@ -46,6 +46,7 @@ from packages.agents.investigate import investigate
 from packages.remediation.actions import decide, emergency_stop, verify_recovery
 from argus.enterprise import router as enterprise_router
 from argus.browser_auth import router as browser_auth_router
+from argus.declared_topology import router as topology_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
 from argus.security_controls import router as security_router, distributed_allow
@@ -62,7 +63,14 @@ async def lifespan(app):
 
 
 app = FastAPI(title="ARGUS AI SRE", version="0.1.0", lifespan=lifespan)
-for router in (enterprise_router, infrastructure_router, staging_router, security_router, browser_auth_router):
+for router in (
+    enterprise_router,
+    infrastructure_router,
+    staging_router,
+    security_router,
+    browser_auth_router,
+    topology_router,
+):
     app.include_router(router)
 registry = CollectorRegistry()
 api_requests = Counter(
@@ -540,6 +548,28 @@ def revoke_token(token_id: str, tenant=Depends(operator)):
 @app.post("/v1/monitor/policy", status_code=201)
 def policy(body: PolicyInput, tenant=Depends(operator)):
     return {"id": install_policy(tenant, body)}
+
+
+@app.get("/v1/monitor/policies")
+def monitor_policies(tenant=Depends(actor)):
+    ensure_configured()
+    with db.Session() as session:
+        rows = session.scalars(select(db.SLOPolicy).where(db.SLOPolicy.tenant == tenant).limit(500))
+        return [
+            {
+                key: getattr(row, key)
+                for key in (
+                    "namespace",
+                    "service",
+                    "objective",
+                    "minimum_requests",
+                    "missing_after",
+                    "escalate_after",
+                    "maintenance_until",
+                )
+            }
+            for row in rows
+        ]
 
 
 @app.get("/v1/monitor/services")
