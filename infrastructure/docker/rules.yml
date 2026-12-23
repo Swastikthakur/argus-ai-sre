@@ -1,0 +1,12 @@
+groups:
+  - name: argus-demo
+    rules:
+      - alert: DemoServiceDown
+        expr: up{job="argus-demo"} == 0
+        for: 10s
+        labels: {severity: critical}
+        annotations: {summary: "Demo service scrape is unavailable"}
+      - alert: DemoServerError
+        expr: sum by (service)(increase(argus_demo_requests_total{status=~"5.."}[1m])) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Observed demo request returned a 5xx response"}

@@ -1,0 +1,27 @@
+import {test,expect} from "@playwright/test";
+test("real observed incident, investigation and approved recovery",async({page})=>{
+ await page.goto("/");
+ await page.getByRole("button",{name:"Launch laboratory"}).click();
+ await expect(page.getByRole("region",{name:"Guided tour"})).toBeVisible({timeout:30000});
+ await page.getByRole("button",{name:"Next screen"}).click();
+ await expect(page.getByRole("heading",{name:"Fault lab",exact:true})).toBeVisible();
+ await page.getByRole("button",{name:"Skip tour"}).click();
+ await page.getByRole("button",{name:"Generate 3 requests"}).click();
+ await expect(page.getByText("3/3 successful",{exact:true})).toBeVisible({timeout:45000});
+ await page.getByRole("button",{name:"Inject demo fault"}).click();
+ await expect(page.getByText("payments · elevated error rate")).toBeVisible({timeout:30000});
+ await page.getByRole("button",{name:"Generate 3 requests"}).click();
+ await expect(page.getByText("0/3 successful",{exact:true})).toBeVisible({timeout:45000});
+ await page.getByRole("button",{name:"Inspect detected incident"}).click();
+ await page.getByRole("button",{name:"Investigate",exact:true}).click();
+ await expect(page.getByText("payments · elevated error rate")).toBeVisible({timeout:45000});
+ await page.getByRole("button",{name:"Review remediation"}).click();
+ await page.getByRole("button",{name:"Approve demo action"}).click();
+ await expect(page.getByText("approved",{exact:true})).toBeVisible({timeout:45000});
+ await page.getByRole("button",{name:"Postmortems",exact:true}).click();
+ await expect(page.getByText("verified",{exact:true})).toBeVisible({timeout:30000});
+ await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.locator(".service-node").first()).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+});

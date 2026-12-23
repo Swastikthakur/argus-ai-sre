@@ -1,0 +1,262 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argus-lab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-gateway
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-gateway}
+  template:
+    metadata:
+      labels: {app: demo-gateway}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "gateway"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-gateway
+  namespace: argus-lab
+spec:
+  selector: {app: demo-gateway}
+  ports: [{port: 8080,targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-users
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-users}
+  template:
+    metadata:
+      labels: {app: demo-users}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "users"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-users
+  namespace: argus-lab
+spec:
+  selector: {app: demo-users}
+  ports: [{port: 8080,targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-orders
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-orders}
+  template:
+    metadata:
+      labels: {app: demo-orders}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "orders"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-orders
+  namespace: argus-lab
+spec:
+  selector: {app: demo-orders}
+  ports: [{port: 8080,targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-inventory
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-inventory}
+  template:
+    metadata:
+      labels: {app: demo-inventory}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "inventory"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-inventory
+  namespace: argus-lab
+spec:
+  selector: {app: demo-inventory}
+  ports: [{port: 8080,targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-payments
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-payments}
+  template:
+    metadata:
+      labels: {app: demo-payments}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "payments"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-payments
+  namespace: argus-lab
+spec:
+  selector: {app: demo-payments}
+  ports: [{port: 8080,targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo-notifications
+  namespace: argus-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: demo-notifications}
+  template:
+    metadata:
+      labels: {app: demo-notifications}
+    spec:
+      containers:
+        - name: service
+          image: argus-backend:local
+          imagePullPolicy: Never
+          command: ["python","-m","argus.service"]
+          env:
+            - {name: ARGUS_SERVICE, value: "notifications"}
+            - {name: ARGUS_DEMO_MODE, value: "distributed"}
+            - name: ARGUS_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: database-url}}
+            - name: ARGUS_INTERNAL_KEY
+              valueFrom: {secretKeyRef: {name: argus-runtime, key: internal-key}}
+          ports: [{containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /health, port: 8080}
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+          resources:
+            requests: {cpu: "50m", memory: "128Mi"}
+            limits: {cpu: "500m", memory: "512Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-notifications
+  namespace: argus-lab
+spec:
+  selector: {app: demo-notifications}
+  ports: [{port: 8080,targetPort: 8080}]

@@ -1,0 +1,2 @@
+# Optional local Kubernetes profile
+Build the backend image `argus-backend:local` and dashboard image in the local container runtime. Use Kind/Minikube, install the images into the local cluster, and create a distinct namespace. Start PostgreSQL/Redis in this namespace (or use approved private services with pgvector), initialize the schema using the same initialization container as Compose, then apply the demo service manifests. The template has no external cluster credentials or production targets. Compose is the fully implemented lightweight profile.

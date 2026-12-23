@@ -1,0 +1,59 @@
+name: ARGUS verification
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -e '.[dev,observability]'
+      - run: ruff check argus packages tests
+      - run: mypy --ignore-missing-imports argus/safety.py argus/api.py packages/agents/investigate.py
+      - run: pytest -q --cov=argus --cov=packages --cov-report=term
+      - run: python scripts/secret_scan.py
+      - run: pip install pip-audit && pip-audit
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: {run: {working-directory: apps/dashboard}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22',cache: npm,cache-dependency-path: apps/dashboard/package-lock.json}
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high
+  distributed-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build -d
+      - run: python scripts/compose_smoke.py
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - run: npm ci && npx playwright install --with-deps chromium && npm run e2e
+        working-directory: apps/dashboard
+      - run: docker compose exec -T redis redis-cli ping
+      - run: docker compose exec -T postgres psql -U argus -d argus -c "SELECT extname FROM pg_extension WHERE extname='vector';"
+      - if: always()
+        run: docker compose logs --tail=100
+      - if: always()
+        run: docker compose down -v
+  evaluation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -e .
+      - run: python -m packages.evaluation.run --variants 1 --output /tmp/evaluation-ci.json
+      - uses: actions/upload-artifact@v4
+        with: {name: actual-evaluation-sample,path: /tmp/evaluation-ci.json}

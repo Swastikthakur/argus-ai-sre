@@ -1,0 +1,113 @@
+name: argus
+x-argus-environment: &runtime
+  ARGUS_DATABASE_URL: postgresql+psycopg://argus:argus-local-only@postgres:5432/argus
+  ARGUS_INTERNAL_KEY: local-compose-isolated-demo-key
+  ARGUS_DEMO_MODE: distributed
+  ARGUS_PROVIDER: ${ARGUS_PROVIDER:-deterministic}
+  ARGUS_LLM_API_KEY: ${ARGUS_LLM_API_KEY:-}
+  ARGUS_LLM_BASE_URL: ${ARGUS_LLM_BASE_URL:-https://api.groq.com/openai/v1}
+  ARGUS_LLM_MODEL: ${ARGUS_LLM_MODEL:-openai/gpt-oss-120b}
+  ARGUS_REDIS_URL: redis://redis:6379/0
+  ARGUS_PROMETHEUS_URL: http://prometheus:9090
+  ARGUS_LOKI_URL: http://loki:3100
+  ARGUS_JAEGER_URL: http://jaeger:16686
+  ARGUS_OTLP_ENDPOINT: http://jaeger:4318/v1/traces
+x-demo: &demo
+  image: argus-backend:local
+  build: {context: ., dockerfile: infrastructure/docker/Dockerfile}
+  environment: *runtime
+  command: [python, -m, argus.service]
+  depends_on:
+    init: {condition: service_completed_successfully}
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+    interval: 10s
+    timeout: 4s
+    retries: 8
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment: {POSTGRES_USER: argus, POSTGRES_PASSWORD: argus-local-only, POSTGRES_DB: argus}
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U argus -d argus"]
+      interval: 2s
+      retries: 20
+    volumes: [argus-pg:/var/lib/postgresql/data]
+  redis:
+    image: redis:7-alpine
+    healthcheck: {test: [CMD, redis-cli, ping], interval: 3s, retries: 10}
+  init:
+    image: argus-backend:local
+    build: {context: ., dockerfile: infrastructure/docker/Dockerfile}
+    environment: *runtime
+    command: [python, -c, "from argus.db import init_db; init_db()"]
+    depends_on: {postgres: {condition: service_healthy}}
+  demo-gateway:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: gateway}
+  demo-users:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: users}
+  demo-orders:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: orders}
+  demo-inventory:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: inventory}
+  demo-payments:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: payments}
+  demo-notifications:
+    <<: *demo
+    environment: {<<: *runtime, ARGUS_SERVICE: notifications}
+  worker:
+    image: argus-backend:local
+    build: {context: ., dockerfile: infrastructure/docker/Dockerfile}
+    environment: *runtime
+    command: [python, -m, argus.worker]
+    depends_on: {init: {condition: service_completed_successfully}}
+  api:
+    image: argus-backend:local
+    build: {context: ., dockerfile: infrastructure/docker/Dockerfile}
+    environment: *runtime
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      demo-gateway: {condition: service_healthy}
+      demo-users: {condition: service_healthy}
+      demo-orders: {condition: service_healthy}
+      demo-inventory: {condition: service_healthy}
+      demo-payments: {condition: service_healthy}
+      demo-notifications: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready',timeout=3)"]
+      interval: 10s
+      retries: 8
+  dashboard:
+    build: {context: apps/dashboard, args: {ARGUS_API_URL: "http://api:8000"}}
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: {api: {condition: service_healthy}}
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infrastructure/docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/docker/rules.yml:/etc/prometheus/rules.yml:ro
+      - argus-prom:/prometheus
+  loki:
+    image: grafana/loki:3.5.3
+    command: [-config.file=/etc/loki/local-config.yaml]
+    ports: ["127.0.0.1:3100:3100"]
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    environment: {COLLECTOR_OTLP_ENABLED: "true"}
+    ports: ["127.0.0.1:16686:16686"]
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports: ["127.0.0.1:3001:3000"]
+    environment: {GF_SECURITY_ADMIN_USER: argus, GF_SECURITY_ADMIN_PASSWORD: argus-local-only}
+    volumes:
+      - ./infrastructure/docker/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/docker/grafana/dashboards:/var/lib/grafana/dashboards:ro
+volumes:
+  argus-pg:
+  argus-prom:

@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: ARGUS
+    type: file
+    folder: ARGUS
+    options:
+      path: /var/lib/grafana/dashboards
