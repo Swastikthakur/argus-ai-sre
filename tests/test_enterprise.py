@@ -14,7 +14,7 @@ from argus.enterprise_models import OrganizationInvitation
 
 
 @pytest.fixture
-def enterprise(tmp_path, monkeypatch):
+def enterprise(tmp_path, monkeypatch, request):
     db.configure("sqlite:///" + str(tmp_path / "enterprise-onboarding.db"))
     monkeypatch.setenv("ARGUS_PRODUCTION", "1")
     monkeypatch.setenv("ARGUS_INTERNAL_KEY", "local-test-only-" * 4)
@@ -25,6 +25,13 @@ def enterprise(tmp_path, monkeypatch):
     monkeypatch.setenv("ARGUS_OIDC_JWKS_URL", "https://identity.example.test/jwks")
     monkeypatch.setenv("ARGUS_OIDC_SUBJECTS", "{}")
     monkeypatch.setenv("ARGUS_OIDC_ORG_CREATORS", json.dumps(["alice", "other-owner"]))
+    restricted = getattr(request, "param", "") == "restricted"
+    if restricted:
+        monkeypatch.setenv("ARGUS_PUBLIC_DEMO", "0")
+        monkeypatch.setenv("ARGUS_RESTRICTED_METRICS_ONLY", "1")
+        monkeypatch.setenv("ARGUS_PROVIDER", "deterministic")
+        monkeypatch.setenv("ARGUS_OIDC_REQUIRED_ACR", "2")
+        monkeypatch.setenv("ARGUS_OIDC_REQUIRED_TOKEN_TYPE", "Bearer")
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     monkeypatch.setattr(
         identity,
@@ -32,13 +39,15 @@ def enterprise(tmp_path, monkeypatch):
         lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key())),
     )
 
-    def headers(subject, workspace=None):
+    def headers(subject, workspace=None, acr="2"):
         token = jwt.encode(
             {
                 "sub": subject,
                 "aud": "argus",
                 "iss": "https://identity.example.test",
                 "exp": int(time.time()) + 60,
+                "acr": acr,
+                "typ": "Bearer",
             },
             private,
             algorithm="RS256",
@@ -319,3 +328,75 @@ def test_private_declared_topology_is_not_runtime_evidence(enterprise):
     assert client.post(path, headers=headers("alice", ws), json=invalid).status_code == 422
     assert client.get(path, headers=headers("alice", ws)).json()["edges"] == graph["edges"]
     assert client.get("/v1/audit/verify", headers=headers("alice", ws)).json()["valid"]
+
+
+@pytest.mark.parametrize("enterprise", ["restricted"], indirect=True)
+def test_restricted_customer_login_roles_and_disconnect(enterprise):
+    from argus import restricted_metrics as rm
+
+    client, headers = enterprise
+    body = {"name": "Restricted monitoring", "workspace_name": "Numeric metrics", "environment": "production"}
+    assert client.post("/v1/enterprise/organizations", headers=headers("alice", acr="1"), json=body).status_code == 403
+    created = client.post("/v1/enterprise/organizations", headers=headers("alice"), json=body)
+    assert created.status_code == 201, created.text
+    org = created.json()
+    oid, workspace = org["id"], org["workspaces"][0]["id"]
+    assert client.post("/v1/enterprise/organizations", headers=headers("other-owner"), json=body).status_code == 409
+    endpoint = f"/v1/enterprise/organizations/{oid}/invitations"
+    assert (
+        client.post(endpoint, headers=headers("alice"), json={"subject": "approved", "role": "approver"}).status_code
+        == 422
+    )
+    assert (
+        client.post(endpoint, headers=headers("stranger"), json={"subject": "visitor", "role": "viewer"}).status_code
+        == 403
+    )
+    invited = client.post(endpoint, headers=headers("alice"), json={"subject": "viewer", "role": "viewer"})
+    assert invited.status_code == 201
+    assert invited.headers["cache-control"] == "no-store"
+    token = invited.json()["token"]
+    assert accept(client, headers, "imposter", token).status_code == 403
+    assert (
+        client.post(
+            "/v1/enterprise/invitations/accept", headers=headers("viewer", acr="1"), json={"token": token}
+        ).status_code
+        == 403
+    )
+    assert accept(client, headers, "viewer", token).status_code == 200
+    assert accept(client, headers, "viewer", token).status_code == 403
+    viewer_headers = headers("viewer", workspace)
+    assert client.get("/v1/auth/me", headers=viewer_headers).json()["role"] == "viewer"
+    assert client.get("/v1/monitor/services", headers=viewer_headers).status_code == 200
+    assert (
+        client.post(
+            "/v1/infrastructure/connectors",
+            headers=viewer_headers,
+            json={"name": rm.CONNECTOR_NAME, "environment": rm.NAMESPACE},
+        ).status_code
+        == 403
+    )
+    assert client.post(endpoint, headers=viewer_headers, json={"subject": "other", "role": "viewer"}).status_code == 403
+    operator = invite(client, headers, oid, "alice", "operator", "operator")
+    assert accept(client, headers, "operator", operator["token"]).status_code == 200
+    assert client.get("/v1/auth/me", headers=headers("operator", workspace)).json()["role"] == "operator"
+    assert (
+        client.post(endpoint, headers=headers("operator"), json={"subject": "other", "role": "viewer"}).status_code
+        == 403
+    )
+    members = client.get(f"/v1/enterprise/organizations/{oid}/members", headers=headers("alice")).json()
+    viewer = next(m for m in members if m["subject"] == "viewer")
+    assert (
+        client.delete(
+            f"/v1/enterprise/organizations/{oid}/members/{viewer['id']}", headers=headers("alice")
+        ).status_code
+        == 204
+    )
+    assert client.get("/v1/auth/me", headers=viewer_headers).status_code == 403
+    pending = invite(client, headers, oid, "alice", "pending", "viewer")
+    rm.assert_clean()
+    assert rm.disconnect(workspace, confirm=True)["disconnected"]
+    assert client.get("/v1/auth/me", headers=headers("operator", workspace)).status_code == 403
+    assert accept(client, headers, "pending", pending["token"]).status_code == 403
+    assert client.get("/v1/auth/me", headers=headers("alice", workspace)).status_code == 200
+    assert client.post(endpoint, headers=headers("alice"), json={"subject": "new", "role": "viewer"}).status_code == 403
+    assert db.verify_audit(workspace)["valid"]

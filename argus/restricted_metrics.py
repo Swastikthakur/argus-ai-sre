@@ -20,6 +20,9 @@ ALARM = re.compile(r"alarm-(?:0[1-9]|[12][0-9]|30)$")
 DIGEST = re.compile(r"[0-9a-f]{64}$")
 CONNECTOR_NAME = "metrics-collector"
 CONNECTOR_PATH = re.compile(r"/v1/infrastructure/connectors/[0-9a-f-]{36}/(?:rotate|revoke)$")
+INVITE_PATH = re.compile(r"/v1/enterprise/organizations/[0-9a-f-]{36}/invitations$")
+REVOKE_MEMBER_PATH = re.compile(r"/v1/enterprise/organizations/[0-9a-f-]{36}/(?:members|invitations)/[0-9a-f-]{36}$")
+MEMBER_ROLES = {"viewer", "operator"}
 HEALTH = {"healthy", "degraded", "disabled"}
 MAX_SERVICES = 20
 
@@ -62,16 +65,19 @@ def safe_audit_payload(payload):
 def allow_route(method, path):
     if method in {"GET", "HEAD", "OPTIONS"}:
         return True
+    if method == "DELETE":
+        return bool(REVOKE_MEMBER_PATH.fullmatch(path))
     if method != "POST":
         return False
     return path in {
         "/v1/auth/browser/exchange",
         "/v1/enterprise/organizations",
+        "/v1/enterprise/invitations/accept",
         "/v1/infrastructure/connectors",
         "/v1/infrastructure/heartbeat",
         "/v1/monitor/ingest",
         "/v1/security/retention",
-    } or bool(CONNECTOR_PATH.fullmatch(path))
+    } or bool(CONNECTOR_PATH.fullmatch(path) or INVITE_PATH.fullmatch(path))
 
 
 def validate_heartbeat(integrations, discovered_services):
@@ -135,6 +141,7 @@ def assert_clean():
         raise RuntimeError("Restricted metrics prohibit model providers and outbound audit destinations")
     from argus.connector_models import ManagedConnector
     from argus.declared_topology_models import DeclaredTopology
+    from argus.enterprise_models import Organization, OrganizationWorkspace, OrganizationMember, OrganizationInvitation
     from argus.remediation_models import StagingAction, StagingTarget
 
     disallowed = (
@@ -161,6 +168,19 @@ def assert_clean():
         StagingTarget,
     )
     with db.Session() as s:
+        orgs = list(s.scalars(select(Organization).limit(2)))
+        links = list(s.scalars(select(OrganizationWorkspace).limit(2)))
+        if (
+            len(orgs) > 1
+            or len(links) > 1
+            or any(o.name != "Restricted monitoring" for o in orgs)
+            or any(link.environment != "production" for link in links)
+        ):
+            raise RuntimeError("Restricted profile requires a single generic production organization")
+        if s.scalar(
+            select(OrganizationMember.id).where(~OrganizationMember.role.in_(MEMBER_ROLES | {"owner"})).limit(1)
+        ) or s.scalar(select(OrganizationInvitation.id).where(~OrganizationInvitation.role.in_(MEMBER_ROLES)).limit(1)):
+            raise RuntimeError("Restricted profile contains incompatible membership roles")
         if any(s.scalar(select(model).limit(1)) is not None for model in disallowed):
             raise RuntimeError(
                 "Restricted profile requires fresh dedicated storage; existing derived data is not deleted"
@@ -209,6 +229,17 @@ def disconnect(tenant, *, confirm=False):
         raise RuntimeError("Disconnect is available only in restricted metrics mode")
     assert_clean()
     with db.Session() as s:
+        from argus.enterprise_models import (
+            Organization,
+            OrganizationWorkspace,
+            OrganizationMember,
+            OrganizationInvitation,
+        )
+
+        link = s.get(OrganizationWorkspace, tenant)
+        if link:
+            # Match invitation/acceptance lock order: organization before workspace.
+            s.scalar(select(Organization.id).where(Organization.id == link.organization_id).with_for_update())
         workspace = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
         if workspace is None:
             raise ValueError("Workspace not found")
@@ -224,6 +255,16 @@ def disconnect(tenant, *, confirm=False):
         workspace.emergency = True
         from argus.connector_models import ManagedConnector
 
+        if link:
+            # Revocation is scoped to the single restricted organization. Owners retain access to the count-only audit.
+            s.execute(
+                delete(OrganizationInvitation).where(OrganizationInvitation.organization_id == link.organization_id)
+            )
+            s.execute(
+                delete(OrganizationMember).where(
+                    OrganizationMember.organization_id == link.organization_id, OrganizationMember.role != "owner"
+                )
+            )
         s.execute(delete(ManagedConnector).where(ManagedConnector.tenant == tenant))
         revoked = s.execute(
             update(db.AccessToken)

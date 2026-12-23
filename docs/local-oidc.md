@@ -374,3 +374,13 @@ API. Separately erase the dedicated customer config, encryption key/volume, WAL
 and any approved backups, and verify completion within the owner's agreed
 seven-day deadline. Do not use volume deletion on shared or existing generic
 storage. No claim of physical storage erasure is made from logical deletion alone.
+
+Restricted workspace identity follows the same signed-MFA OIDC flow. After
+separate customer access approval, the owner may invite an exact provider
+subject as a read-only viewer or workspace operator (local connector and
+retention management only). The short-lived, single-use invitation is bound
+to that subject; no shared account or owner password is required. Neither
+role grants customer cloud write rights, organization ownership, or permission
+to invite other users. Revoking membership invalidates future workspace
+access, and restricted disconnect removes non-owner memberships and pending
+invitations from that dedicated organization.
