@@ -108,6 +108,7 @@ def test_realm_import_is_disabled_no_users_or_static_acr():
     assert client["standardFlowEnabled"] is True
     for flag in ("implicitFlowEnabled", "directAccessGrantsEnabled", "serviceAccountsEnabled"):
         assert client[flag] is False
+    assert {"basic", "acr"} <= set(client["defaultClientScopes"])
     assert "secret" not in client and "offline_access" not in (
         client["defaultClientScopes"] + client["optionalClientScopes"]
     )
