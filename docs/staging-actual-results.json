@@ -1,0 +1,1672 @@
+{
+  "environment": "disposable Kind cluster",
+  "connection": {
+    "id": "63ddc6bc-a398-4f30-b2ca-28d0afef0cb5",
+    "name": "staging",
+    "environment": "staging",
+    "created": 1798026430.1817636,
+    "expires_at": 1800618430.1793904,
+    "last_seen": 1798026435.1258113,
+    "status": "online",
+    "integrations": {
+      "prometheus": "healthy",
+      "kubernetes": "healthy",
+      "loki": "disabled",
+      "github": "disabled",
+      "alertmanager": "disabled",
+      "opentelemetry": "disabled",
+      "ingest": "healthy"
+    },
+    "discovered_services": 2,
+    "heartbeat_timeout_seconds": 180
+  },
+  "failed_http_requests": 70,
+  "fresh_recovered_http_requests": 12,
+  "incident": {
+    "id": "d1d968bc-61a9-47d3-adf7-23bd5414333d",
+    "service": "checkout",
+    "title": "staging/checkout: slo_error_budget_burn",
+    "severity": "P1",
+    "status": "uncertain",
+    "detected": 1798026465.2069194,
+    "investigated": 1798026467.5970826,
+    "recovered": null,
+    "root_cause": null,
+    "source": "external",
+    "namespace": "staging",
+    "evidence": [
+      {
+        "id": "6681e0c3-ad6c-4245-9cf8-8bf14e3be78a",
+        "source": "kubernetes",
+        "kind": "inventory",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026465.168421,
+        "payload": {
+          "phase": "Running",
+          "ready": true,
+          "restart_count": 0,
+          "pod": "checkout-85db5c8bd9-jqknr"
+        }
+      },
+      {
+        "id": "3fbf4b3c-17a1-46d1-9668-b97aad6b3ddc",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026465.1622794,
+        "payload": {
+          "window": "6h",
+          "total": 108.26725,
+          "errors": 72.17933333333335
+        }
+      },
+      {
+        "id": "90969922-2956-48f9-8134-9accb6483cb6",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026465.1606345,
+        "payload": {
+          "window": "1h",
+          "total": 108.26549999999999,
+          "errors": 72.17816666666667
+        }
+      },
+      {
+        "id": "f509868b-d06e-4b64-897a-0ed432f9bf8b",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026465.158921,
+        "payload": {
+          "window": "30m",
+          "total": 108.25499999999998,
+          "errors": 72.1735
+        }
+      },
+      {
+        "id": "563861a0-9111-4cfc-804a-5c2b4933ad6e",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026465.15282,
+        "payload": {
+          "window": "5m",
+          "total": 108.24625,
+          "errors": 72.16533333333332
+        }
+      },
+      {
+        "id": "f94dd245-7b81-446c-ad01-4c99eea2b798",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7379045,
+        "payload": {
+          "trace_id": "99ac4e1b4d934b30aa8d8415d21dd503",
+          "span_id": "c7bcd98189da4ef7",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a1df4db0-ca1e-4e16-b122-4530b0c4dce4",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7357674,
+        "payload": {
+          "trace_id": "00b8dce1101f4b47a1915c2a566301f7",
+          "span_id": "39053b232f22402b",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.04,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "dae85567-aea7-42e4-b9bb-57faa1671072",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7337024,
+        "payload": {
+          "trace_id": "f1c243cbcc4342e7ab2b7708b5012b53",
+          "span_id": "c2bf44674f294954",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "d63309fe-2a34-4ff6-bdf5-ecf8736eb53b",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.731718,
+        "payload": {
+          "trace_id": "0908bad5fec74bfd9bba4667d75cf0bd",
+          "span_id": "0e5690ae783742da",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.036,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "b7f54677-1115-46ff-9386-ac53eb6e524d",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7298338,
+        "payload": {
+          "trace_id": "cc213871159d4688a28e452df97ac021",
+          "span_id": "ea5a0a06177d4284",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.064,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "75bdbdac-05ff-45bf-9449-870bbf2c643e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7279053,
+        "payload": {
+          "trace_id": "c468b1e1e3e4457ebe5b4a6da9e1fc25",
+          "span_id": "e31f7ba0701d42af",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "1be96b84-f5e4-4bcd-9538-299ff00f643a",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7257352,
+        "payload": {
+          "trace_id": "8f5aee48ea8b4a8da50c79081b2b6a2c",
+          "span_id": "77ea7f7947d64af8",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "7f2f0a28-c311-4a55-81cd-cc6c43dd5f16",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7235522,
+        "payload": {
+          "trace_id": "1920efe3018a4c37b6e5dbfff64a3a13",
+          "span_id": "dda23fcf250742ea",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "086e2ca3-9d2e-4856-878e-d1dde00d217c",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7215695,
+        "payload": {
+          "trace_id": "7a754eabc6a140db8621b2de753f4ecf",
+          "span_id": "f77e3f2b65a149c6",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.036,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "18109efe-9425-4142-8096-e383e33e61aa",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7196662,
+        "payload": {
+          "trace_id": "bc536f0193754861a92ce1bab9b17601",
+          "span_id": "bcf1b761d7e74a30",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "1d0fa4c0-4263-4805-b873-bde123e79d1e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7176316,
+        "payload": {
+          "trace_id": "c7b4c7645bef4419a0663e217f8081c8",
+          "span_id": "92944bb13cd44e4e",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "af8e3b61-fb0d-401c-9481-41398bf5ec6f",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.715502,
+        "payload": {
+          "trace_id": "2c086564b0ae41018d600ad41a620c9d",
+          "span_id": "c2b3714cd8ab45aa",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.041,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "0cab1920-2673-4549-b845-e05550f97df3",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7136588,
+        "payload": {
+          "trace_id": "6d93ae9a23dc4fc5975aeb6f259737de",
+          "span_id": "22e4581202d040b3",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "bef5d1eb-eaf8-4f78-9582-82ac2c1ddac9",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7116208,
+        "payload": {
+          "trace_id": "b8154846edbf4dbdbb2c8ff4087f9fb7",
+          "span_id": "cf35402792ce4d79",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a8f0fb7a-42b1-45b4-b629-31045112aa0f",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.708638,
+        "payload": {
+          "trace_id": "e761f27a47a548f38cedfa4937c3282f",
+          "span_id": "413b5b17bba544f7",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "f3bcf1ea-dea9-4e1d-8aee-1c58ccc3be42",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7067115,
+        "payload": {
+          "trace_id": "c3885334fa5f48e99971462ecadd2905",
+          "span_id": "87a67bcd981843f8",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "ee1e9fe5-3b35-480e-ac2a-31e2f4eed900",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7047846,
+        "payload": {
+          "trace_id": "6c4a44361caa4acf9306171f55073937",
+          "span_id": "e1afbc9d14a242d4",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.043,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "0f61e7bc-6a30-4b78-a65c-a42c7677d80e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.7026556,
+        "payload": {
+          "trace_id": "d7f93465f0d1431fae4a1d3d63a8f229",
+          "span_id": "0ebfdf68e94a4d97",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "765ca60a-ad62-4e82-aacb-2eb8e6c4177e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.700852,
+        "payload": {
+          "trace_id": "c1a18afc97d74e80a8fb215db5023e8c",
+          "span_id": "a83b9cdcebe64cf9",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.058,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "9b3c1522-85fe-4680-9774-20f7b4717bf9",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6988072,
+        "payload": {
+          "trace_id": "8cc00eda46f44035864c048d089f5059",
+          "span_id": "2500efdd02534fb8",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "207d4b48-1ccf-457b-9da6-4258855052a5",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.696684,
+        "payload": {
+          "trace_id": "b7c934d66a4c46bdb1565c2e099221a7",
+          "span_id": "7fab485a70014164",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "927cc9f0-8b7e-40f6-82c7-b2ab745d1f85",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6946375,
+        "payload": {
+          "trace_id": "3ac4714a213d45d59e52b7b21d5a2764",
+          "span_id": "8dc834979f1f4140",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "c40cfa26-1e72-495b-b502-c0c4e4c74809",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6925437,
+        "payload": {
+          "trace_id": "fecdd98aa88b44e8b0c354f18f91a1aa",
+          "span_id": "e8c951aaf4444b1b",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "94bee1d3-57a7-4a65-acff-39bf4b6f5235",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.690512,
+        "payload": {
+          "trace_id": "96e9e73969624e73bd947c59bb1ef4aa",
+          "span_id": "45b2c336176c46ac",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "706c1cc6-3109-4360-82a7-542029c8ee22",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.688493,
+        "payload": {
+          "trace_id": "6335140d28784127bd62d2cdc925fe6f",
+          "span_id": "3ee1d978138e4f9b",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a1614f35-7652-4ea2-9930-985f2b8447f9",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.686443,
+        "payload": {
+          "trace_id": "d503b4a92fee41059b8b78b97e6de4ad",
+          "span_id": "c5986a48b26445af",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "d35d9b13-a9a4-4a8b-9cda-ce66be42cf1e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.68443,
+        "payload": {
+          "trace_id": "eab7b113cc6e4617a38087685b3a441b",
+          "span_id": "eb46074868e6488b",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.036,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "9625d9ad-5596-41da-8826-820819b38e7b",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6823914,
+        "payload": {
+          "trace_id": "38eb98413b464140b1914ef03699e6f9",
+          "span_id": "3649516afec14158",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.035,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "6e9780bf-4d4e-410b-b075-530ad19be955",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6803439,
+        "payload": {
+          "trace_id": "53fb74cd4d0f437fa72d0c4dce81bb91",
+          "span_id": "7f18ab54e1a641b0",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.043,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "1672f8a2-779f-4346-95d7-23062afa9990",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6783392,
+        "payload": {
+          "trace_id": "59dab5a849e84c54801c3e4dfc442cf5",
+          "span_id": "2cb29bd3b0d146e4",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "50485119-3a4b-4b95-b8ed-c06c5cd64467",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6763005,
+        "payload": {
+          "trace_id": "da152786230b4c84a2cc3ebb82568c60",
+          "span_id": "bdb0bd0c17404352",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "66693f37-27fa-4de1-adda-0fd1a9882373",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6741474,
+        "payload": {
+          "trace_id": "7bf8aa140d364821805e60578721bdda",
+          "span_id": "3571bc74d126438a",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.04,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "ef268097-4c64-4799-ba82-e9fc1310d37c",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6721733,
+        "payload": {
+          "trace_id": "7b55f8e8315a4c5eade9e5c42a79d226",
+          "span_id": "d334866f743a4d4d",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "7b50bbfc-de8f-46b4-94de-83327293cefb",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6702054,
+        "payload": {
+          "trace_id": "11024d3578814b2e87e763efcf58baee",
+          "span_id": "0cd23439e85042dc",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "ed718482-14e8-4827-822b-bdab5fdd9cd5",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.66809,
+        "payload": {
+          "trace_id": "0e52146566f449018176cbb36f882113",
+          "span_id": "36094f9fc32e46eb",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a0f1f34b-2036-4707-9e37-64e752558d0f",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.666086,
+        "payload": {
+          "trace_id": "f11b01bd23fb425eaa22ca0ed477a496",
+          "span_id": "7fe86a29abfe42ac",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "52d101fb-f5f9-4388-afb9-67eee4a32cdd",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6641934,
+        "payload": {
+          "trace_id": "4a9f6f20f13b46fc90ee0c3617975749",
+          "span_id": "83fd28604dc74f98",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "e63c6209-ebf5-43f4-874b-a0fcd96ca9c4",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6619189,
+        "payload": {
+          "trace_id": "4cacbb3f925848d19034c83e288bac48",
+          "span_id": "6c28e35c60124836",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "de58d888-fdd6-46c9-9219-469ecf57b9dc",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6597364,
+        "payload": {
+          "trace_id": "85fc0a4f25cf4259a640694393a99d0c",
+          "span_id": "e9aa4333ea2b4343",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a81b5093-f7d6-4302-8449-0f311a1e50da",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.657725,
+        "payload": {
+          "trace_id": "ee291ff60a5e42d1baafb64a8e74a375",
+          "span_id": "6e77912739314314",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.051,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "4639d873-303e-4cdf-99d6-206ca0fd2345",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6556263,
+        "payload": {
+          "trace_id": "d23010dce2254a169421f0b44ebd1efc",
+          "span_id": "0470b892d3864f97",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.041,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "518f1c04-a65a-4aba-9048-6e4d217f0698",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6535358,
+        "payload": {
+          "trace_id": "976211007b9543ccb5251a54ccec4acc",
+          "span_id": "e4e59f1d33ab46e2",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "7d019d79-4d20-4f26-8d33-2c80ea4053b3",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.651439,
+        "payload": {
+          "trace_id": "0f6f9186fd584f4ea1944bdb4c6595d1",
+          "span_id": "c25f738654734c8a",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "cac9e957-4a24-4914-b1f3-a233dc399d8d",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.649197,
+        "payload": {
+          "trace_id": "0908de0dfb3742689baaa5ea2dbe7c94",
+          "span_id": "5a5950da2882499e",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "854df6b6-8158-431f-a71a-86552d0d08d8",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6470559,
+        "payload": {
+          "trace_id": "913070c422a44718ac6d08ccf34ff33a",
+          "span_id": "8e991e508f744142",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "ef369f50-9675-4475-a2bf-be418ba5c23c",
+        "source": "kubernetes",
+        "kind": "inventory",
+        "namespace": "staging",
+        "service": "prometheus",
+        "observed": 1798026465.1684747,
+        "payload": {
+          "phase": "Running",
+          "ready": true,
+          "restart_count": 0,
+          "pod": "prometheus-7f4757757b-tbmvj"
+        }
+      },
+      {
+        "id": "f0fda5b6-d31c-4766-b464-ddad487a607e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6450858,
+        "payload": {
+          "trace_id": "2e88d77b930e4644afa6c01c1a05571f",
+          "span_id": "c44f4e7891be45e4",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "4ba29267-de42-49e4-9887-ba45ecad19cc",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6429243,
+        "payload": {
+          "trace_id": "049a89fbc0184f71a587ce70b731e7e5",
+          "span_id": "92171b1d44e24037",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "04a6fdf3-2ba5-4f7a-abbd-9324b86fd042",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6406367,
+        "payload": {
+          "trace_id": "84cb99b978044937ae3422ecc60bf464",
+          "span_id": "c1f4817d553847a7",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.041,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "234da110-7856-4ba1-8a4d-60a8562d7e2e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6384711,
+        "payload": {
+          "trace_id": "1e6de31003f34302a0c85d67f572d54e",
+          "span_id": "78d0545f923943f1",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.044,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a72a3773-2d2c-4e59-aa36-cb5b0d409dfe",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.636319,
+        "payload": {
+          "trace_id": "1106c6e6a56447158b4deac6fb44be4c",
+          "span_id": "440d139016644d2f",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "399bb9ce-4bf8-4318-be1d-26d672217ed0",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6342502,
+        "payload": {
+          "trace_id": "9ca030c9280a44688a42bd5756fd2d89",
+          "span_id": "97c6f850b09d4854",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "9c1f3252-8dc2-48a5-98fe-c89d1409c9a4",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6322048,
+        "payload": {
+          "trace_id": "afb913e5e2444fb89374533955111d62",
+          "span_id": "3ef47e9c67624dcb",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "e0242feb-fe47-40ee-977b-0459376d2687",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6301622,
+        "payload": {
+          "trace_id": "f34dbbb1fc3648b1b959295af7453fb2",
+          "span_id": "f56c0fbd36ec4cc9",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "4e16f6f8-a142-45b8-915d-42f40b71341c",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.628076,
+        "payload": {
+          "trace_id": "e66f52078b3c4755bed58afa784a4c8e",
+          "span_id": "e7af877032224153",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.041,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "42a25f74-7496-47f6-9ad4-0f0c54b8a691",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6256633,
+        "payload": {
+          "trace_id": "7e9f881724a14308a80639aab43131ef",
+          "span_id": "d8f455e163b549b9",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "cc9bd9db-38aa-4916-9889-2b71de2dc32b",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.623566,
+        "payload": {
+          "trace_id": "c7c7a95d20d248cab50b0d3eb0186cdf",
+          "span_id": "24b871d2f68c4e16",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "90e9832f-bba0-4e43-b4ff-5df357bd37bb",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.621414,
+        "payload": {
+          "trace_id": "7aa3ee7fee0e40ba9f9bfaa56779d5e0",
+          "span_id": "d8d1cf06aa0448f6",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "1805806e-5bcd-4356-a4ac-45004ed6a0dd",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.61893,
+        "payload": {
+          "trace_id": "f21f307b04cc4e90bda5e52919194f60",
+          "span_id": "ae8a079bd55b4e05",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.05,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "a844e9d6-e429-4e79-a91d-1722e7c673a6",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6163664,
+        "payload": {
+          "trace_id": "7d4ac3e7a11342e885c5444bbbf84d87",
+          "span_id": "b98ece2b28aa4f9f",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "6a5b2da8-1b0d-44d6-9b10-71173b9ba547",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6144,
+        "payload": {
+          "trace_id": "17cc32b9dbbe4f119568f0f4e2895062",
+          "span_id": "44f75f51cf674bc2",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "f31197ee-ee67-40ad-b764-7cfd20540522",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6123562,
+        "payload": {
+          "trace_id": "9bdb343b212047799c4d0877bda535be",
+          "span_id": "18d0bcfdab1f4253",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "2b05ddde-916a-44b9-8fe0-555f8217e5d6",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6104004,
+        "payload": {
+          "trace_id": "3785b210c93145aebc93dc28757c8153",
+          "span_id": "fb08bb29423b4718",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.037,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "8d5a504a-eb69-4b0f-ac3d-397f50f26b88",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6083567,
+        "payload": {
+          "trace_id": "617b40bbca2844be99570ba580fb6739",
+          "span_id": "6dd74c3994294a84",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.042,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "dbcdea9b-bebb-4743-a5fe-21a047f9c8d6",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6063282,
+        "payload": {
+          "trace_id": "f8c703d1b7cf467c995baee7abb2333c",
+          "span_id": "41bd273fb79e4461",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.038,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "57253d99-71cb-4893-bf95-c907abc7dfc3",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6043754,
+        "payload": {
+          "trace_id": "c419b8f9a71d4c7c8430525c9de535bc",
+          "span_id": "2a8044e0388f4acf",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.039,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "2acd456c-5b0e-4a57-85a4-0b6ae457ac0d",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.602323,
+        "payload": {
+          "trace_id": "de832e9fd8e94184936633ae361ea7a8",
+          "span_id": "1608e8f13a714f93",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.041,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "4a148472-c606-4bc9-b2f2-742abb0f3625",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.6001785,
+        "payload": {
+          "trace_id": "e7c57bfa78314bf9bc07205c50673985",
+          "span_id": "3e9b0bf4a2584bf4",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.04,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "59efbe19-2970-4c57-8ba5-59af32ef76cf",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.5981488,
+        "payload": {
+          "trace_id": "d60cd35501434dfcbbe59977d8a1383a",
+          "span_id": "21ece584c51e4af3",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.047,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "5faf25f0-3f2f-4183-b1a9-ea7528882d5e",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.5959058,
+        "payload": {
+          "trace_id": "c44b62cb2540458398f262d1f6eef5f7",
+          "span_id": "f459393b71694740",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.046,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "e1cb62f6-269d-4baf-aeaa-bc17ad89d6cd",
+        "source": "opentelemetry",
+        "kind": "trace",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026458.593677,
+        "payload": {
+          "trace_id": "3da8580373d049d88b263d6a0fed1668",
+          "span_id": "90ce2443a7884eb6",
+          "parent_span_id": null,
+          "name": "GET /work",
+          "duration_ms": 0.063,
+          "status": "ERROR",
+          "http_status": 503
+        }
+      },
+      {
+        "id": "eba288d1-a599-442a-91b7-4b6a87dadc97",
+        "source": "kubernetes",
+        "kind": "inventory",
+        "namespace": "staging",
+        "service": "prometheus",
+        "observed": 1798026435.0635548,
+        "payload": {
+          "phase": "Running",
+          "ready": true,
+          "restart_count": 0,
+          "pod": "prometheus-7f4757757b-tbmvj"
+        }
+      },
+      {
+        "id": "878df9d7-7974-4737-8d29-240d5c0e30b4",
+        "source": "kubernetes",
+        "kind": "inventory",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026435.0634842,
+        "payload": {
+          "phase": "Running",
+          "ready": true,
+          "restart_count": 0,
+          "pod": "checkout-85db5c8bd9-jqknr"
+        }
+      },
+      {
+        "id": "dc13fa2b-9654-4a94-8d34-af9b0fd12cc4",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026435.0139198,
+        "payload": {
+          "window": "6h",
+          "total": 0,
+          "errors": 0
+        }
+      },
+      {
+        "id": "8253107b-7e5d-4273-95f3-bfe3423cb2d6",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026435.0119843,
+        "payload": {
+          "window": "1h",
+          "total": 0,
+          "errors": 0
+        }
+      },
+      {
+        "id": "5a9d0d2b-1297-47f9-9b7a-50a9b6c4f0ec",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026435.0100348,
+        "payload": {
+          "window": "30m",
+          "total": 0,
+          "errors": 0
+        }
+      },
+      {
+        "id": "fd98ae86-784c-4d2f-a741-277e427401dc",
+        "source": "prometheus",
+        "kind": "window",
+        "namespace": "staging",
+        "service": "checkout",
+        "observed": 1798026435.0043073,
+        "payload": {
+          "window": "5m",
+          "total": 0,
+          "errors": 0
+        }
+      }
+    ],
+    "hypotheses": [
+      {
+        "service": "checkout",
+        "cause": "Observed degradation; causal mechanism remains unproven",
+        "supporting_evidence": [
+          "3fbf4b3c-17a1-46d1-9668-b97aad6b3ddc",
+          "90969922-2956-48f9-8134-9accb6483cb6",
+          "f509868b-d06e-4b64-897a-0ed432f9bf8b",
+          "563861a0-9111-4cfc-804a-5c2b4933ad6e",
+          "f94dd245-7b81-446c-ad01-4c99eea2b798",
+          "a1df4db0-ca1e-4e16-b122-4530b0c4dce4",
+          "dae85567-aea7-42e4-b9bb-57faa1671072",
+          "d63309fe-2a34-4ff6-bdf5-ecf8736eb53b",
+          "b7f54677-1115-46ff-9386-ac53eb6e524d",
+          "75bdbdac-05ff-45bf-9449-870bbf2c643e",
+          "1be96b84-f5e4-4bcd-9538-299ff00f643a",
+          "7f2f0a28-c311-4a55-81cd-cc6c43dd5f16"
+        ],
+        "contradictory_evidence": [],
+        "confidence": "tentative",
+        "next_action": "Inspect service logs, saturation and upstream/downstream trace timing",
+        "basis": "deterministic"
+      }
+    ],
+    "timeline": [
+      {
+        "stage": "connector_alert",
+        "at": 1798026465.2061837,
+        "detail": "slo_error_budget_burn"
+      },
+      {
+        "stage": "external_evidence_collected",
+        "at": 1798026467.585585
+      },
+      {
+        "stage": "external_correlated",
+        "at": 1798026467.5899708
+      },
+      {
+        "stage": "external_ranked",
+        "at": 1798026467.5932252
+      },
+      {
+        "stage": "operator_escalation",
+        "at": 1798026467.5970886,
+        "detail": "Hypotheses require operator corroboration; no production remediation dispatched."
+      },
+      {
+        "stage": "staging_application_verified",
+        "at": 1798026480.054517,
+        "detail": "Fresh application success observed after approved staging rollout; SLO status unchanged.",
+        "action_id": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+        "signal_ids": [
+          "4225745f-4be4-42ec-9a8b-d9d0c3289aef",
+          "ec84195f-2a7f-4e4f-8208-480c0fa95fb2",
+          "b6a99950-68fb-459d-ab4b-da0b0252651b",
+          "8f0ec2e7-b0a1-4896-bdfc-2959135e1fbc",
+          "884ce7c9-dbb2-424d-96b4-842bec87a49d",
+          "0f65e037-ac9c-4323-a9b7-4c1c97119091",
+          "c47b4405-1c5f-46c2-9fda-75e09c6d86f7",
+          "3203e59a-d592-4431-8818-829eb4380344",
+          "b08c1bd5-a2a0-47ae-90d4-69d1af8d589a",
+          "0f3a60d6-ace9-4511-9036-4fadffaca760",
+          "92fc768b-323c-46ad-94b9-00052049a704",
+          "0ba55372-575e-4182-b9a1-d08a23159b78"
+        ]
+      }
+    ],
+    "affected": [
+      "checkout"
+    ],
+    "postmortem": {
+      "staging_actions": {
+        "39c3bb63-2c84-4358-93a8-92c44f381b3c": {
+          "verified": {
+            "status": "verified",
+            "at": 1798026480.054517,
+            "scope": "post_rollout_observations",
+            "signal_ids": [
+              "4225745f-4be4-42ec-9a8b-d9d0c3289aef",
+              "ec84195f-2a7f-4e4f-8208-480c0fa95fb2",
+              "b6a99950-68fb-459d-ab4b-da0b0252651b",
+              "8f0ec2e7-b0a1-4896-bdfc-2959135e1fbc",
+              "884ce7c9-dbb2-424d-96b4-842bec87a49d",
+              "0f65e037-ac9c-4323-a9b7-4c1c97119091",
+              "c47b4405-1c5f-46c2-9fda-75e09c6d86f7",
+              "3203e59a-d592-4431-8818-829eb4380344",
+              "b08c1bd5-a2a0-47ae-90d4-69d1af8d589a",
+              "0f3a60d6-ace9-4511-9036-4fadffaca760",
+              "92fc768b-323c-46ad-94b9-00052049a704",
+              "0ba55372-575e-4182-b9a1-d08a23159b78"
+            ],
+            "incident_status_unchanged": "uncertain"
+          },
+          "action": "restart",
+          "rollout_completed_at": 1798026473.9906573
+        }
+      }
+    },
+    "usage": {
+      "provider": "deterministic_read_only",
+      "tokens": 0,
+      "live_hypotheses": 0,
+      "snapshot_at": 1798026467.576848
+    }
+  },
+  "rollout": {
+    "id": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+    "target_id": "917c1869-d133-4dd5-a214-92797db78768",
+    "request": {
+      "target_id": "917c1869-d133-4dd5-a214-92797db78768",
+      "idempotency_key": "staging-restart-dd5ad7d9de5263cc",
+      "action": "restart",
+      "incident_id": "d1d968bc-61a9-47d3-adf7-23bd5414333d",
+      "replicas": null,
+      "image": null
+    },
+    "status": "recovered",
+    "plan": {
+      "before": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "598",
+        "generation": 1,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 1,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "",
+        "environment": "staging"
+      },
+      "proposed": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "598",
+        "generation": 2,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 1,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+        "environment": "staging"
+      },
+      "blast_radius": {
+        "deployments": 1,
+        "max_desired_replicas": 1,
+        "max_pods_including_configured_surge": 2
+      },
+      "inverse_requires_new_approval": null
+    },
+    "plan_hash": "ab2b02992dc3e6b78af1bd41080f80e07b52c856b204d30f8326827d7accd1a8",
+    "result": {
+      "snapshot": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "897",
+        "generation": 2,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 2,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+        "environment": "staging"
+      },
+      "verification": "kubernetes_rollout",
+      "rollout_completed_at": 1798026473.9906573,
+      "application_verification": "pending"
+    },
+    "approved": 1798026470.9320834
+  },
+  "application_verification": {
+    "id": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+    "target_id": "917c1869-d133-4dd5-a214-92797db78768",
+    "request": {
+      "target_id": "917c1869-d133-4dd5-a214-92797db78768",
+      "idempotency_key": "staging-restart-dd5ad7d9de5263cc",
+      "action": "restart",
+      "incident_id": "d1d968bc-61a9-47d3-adf7-23bd5414333d",
+      "replicas": null,
+      "image": null
+    },
+    "status": "recovered",
+    "plan": {
+      "before": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "598",
+        "generation": 1,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 1,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "",
+        "environment": "staging"
+      },
+      "proposed": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "598",
+        "generation": 2,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 1,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+        "environment": "staging"
+      },
+      "blast_radius": {
+        "deployments": 1,
+        "max_desired_replicas": 1,
+        "max_pods_including_configured_surge": 2
+      },
+      "inverse_requires_new_approval": null
+    },
+    "plan_hash": "ab2b02992dc3e6b78af1bd41080f80e07b52c856b204d30f8326827d7accd1a8",
+    "result": {
+      "snapshot": {
+        "uid": "e1c26158-41a6-4d94-97d0-90f1216e0e2e",
+        "resource_version": "897",
+        "generation": 2,
+        "replicas": 1,
+        "surge": 1,
+        "image": "argus-staging-checkout:local",
+        "ready": 1,
+        "available": 1,
+        "updated": 1,
+        "observed_generation": 2,
+        "unavailable": 0,
+        "total": 1,
+        "applied_action": "39c3bb63-2c84-4358-93a8-92c44f381b3c",
+        "environment": "staging"
+      },
+      "verification": "kubernetes_rollout",
+      "rollout_completed_at": 1798026473.9906573,
+      "application_verification": {
+        "status": "verified",
+        "at": 1798026480.054517,
+        "scope": "post_rollout_observations",
+        "signal_ids": [
+          "4225745f-4be4-42ec-9a8b-d9d0c3289aef",
+          "ec84195f-2a7f-4e4f-8208-480c0fa95fb2",
+          "b6a99950-68fb-459d-ab4b-da0b0252651b",
+          "8f0ec2e7-b0a1-4896-bdfc-2959135e1fbc",
+          "884ce7c9-dbb2-424d-96b4-842bec87a49d",
+          "0f65e037-ac9c-4323-a9b7-4c1c97119091",
+          "c47b4405-1c5f-46c2-9fda-75e09c6d86f7",
+          "3203e59a-d592-4431-8818-829eb4380344",
+          "b08c1bd5-a2a0-47ae-90d4-69d1af8d589a",
+          "0f3a60d6-ace9-4511-9036-4fadffaca760",
+          "92fc768b-323c-46ad-94b9-00052049a704",
+          "0ba55372-575e-4182-b9a1-d08a23159b78"
+        ],
+        "incident_status_unchanged": "uncertain"
+      }
+    },
+    "approved": 1798026470.9320834
+  },
+  "audit": {
+    "valid": true,
+    "checked": 19,
+    "legacy_unsigned": 0,
+    "mode": "hmac-sha256"
+  }
+}

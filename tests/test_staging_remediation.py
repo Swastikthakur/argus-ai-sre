@@ -250,3 +250,27 @@ def test_rejects_mismatched_incident(setup):
     assert client.post("/v1/staging/actions", headers=auth(op), json={
         "target_id":target["id"],"idempotency_key":"test-key-123","action":"restart",
         "incident_id":incident.id}).status_code == 404
+
+
+def test_enterprise_staging_environment_required(setup, monkeypatch):
+    from argus.enterprise_models import Organization, OrganizationWorkspace
+    from argus.staging_remediation import workspace_active
+    from fastapi import HTTPException
+    _, _, _, _, tenant = setup
+    monkeypatch.setenv("ARGUS_PRODUCTION", "1")
+    with db.Session() as s:
+        with pytest.raises(HTTPException) as exc:
+            workspace_active(s, tenant)
+        assert exc.value.status_code == 403
+        org = Organization(name="Test org")
+        s.add(org)
+        s.flush()
+        link = OrganizationWorkspace(organization_id=org.id, workspace_id=tenant, environment="production")
+        s.add(link)
+        s.flush()
+        with pytest.raises(HTTPException) as exc:
+            workspace_active(s, tenant)
+        assert exc.value.status_code == 403
+        link.environment = "staging"
+        s.flush()
+        workspace_active(s, tenant)

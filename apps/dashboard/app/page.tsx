@@ -1,7 +1,7 @@
 import Link from "next/link";
 import {Activity,ArrowRight,CheckCircle2,ChevronRight,GitBranch,LockKeyhole,Network,ShieldCheck,Terminal} from "lucide-react";
 
-const docs="https://github.com/Swastikthakur/argus-ai-sre/blob/main/docs/DEPLOYMENT.md";
+const docs="https://github.com/Swastikthakur/argus-ai-sre/blob/main/docs/self-hosted.md";
 export default function Home(){
  return <main className="product">
   <header className="product-nav"><Link href="/" className="product-brand"><ShieldCheck size={28}/><span>ARGUS<small>AI SITE RELIABILITY</small></span></Link><nav aria-label="Product navigation"><a href="#capabilities">Capabilities</a><a href="#deployment">Deployment</a><a href={docs}>Documentation</a></nav><Link className="product-button outline" href="/console">Enterprise console <ArrowRight size={16}/></Link></header>

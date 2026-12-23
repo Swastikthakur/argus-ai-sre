@@ -79,6 +79,7 @@ jobs:
           kind load docker-image --name argus-staging argus-backend:local argus-staging-checkout:local
           helm lint infrastructure/helm/argus
           helm lint infrastructure/helm/argus-connector
+      - run: pip install "PyJWT[crypto]>=2.10,<3"
       - run: python scripts/kind_staging_smoke.py
         env:
           ARGUS_STAGING_LLM_KEY: ${{ secrets.ARGUS_STAGING_LLM_KEY }}

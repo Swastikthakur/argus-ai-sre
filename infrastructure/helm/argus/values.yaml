@@ -2,6 +2,9 @@ backendImage: argus-backend:local
 dashboardImage: argus-dashboard:local
 imagePullPolicy: IfNotPresent
 existingSecret: argus-runtime
+# Optional trust bundle for privately hosted HTTPS identity providers.
+# Secret must contain ca.crt, the trusted CA bundle (not private keys).
+oidcCASecret: ""
 # Secure-by-default. Explicitly set false only in disposable staging clusters.
 production: true
 stagingRemediation: false

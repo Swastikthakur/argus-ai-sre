@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from sqlalchemy import select
 from argus import db, safety
 from argus.remediation_models import StagingAction, StagingTarget
+from argus.enterprise_models import OrganizationWorkspace
 
 router = APIRouter(prefix="/v1/staging", tags=["staging-remediation"])
 Name = Annotated[str, StringConstraints(pattern=r"^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$")]
@@ -100,6 +101,10 @@ def workspace_active(s, tenant):
     ws = s.scalar(select(db.Workspace).where(db.Workspace.id == tenant).with_for_update())
     if ws is None or ws.emergency:
         raise HTTPException(409, "Emergency stop active")
+    if os.getenv("ARGUS_PRODUCTION") == "1":
+        link = s.get(OrganizationWorkspace, tenant)
+        if link is None or link.environment != "staging":
+            raise HTTPException(403, "An explicit staging workspace is required")
 
 
 def target_view(t):
@@ -387,6 +392,8 @@ def verify_application(action_id: str, subject=Depends(safety.session_actor)):
         if isinstance(a.result.get("application_verification"), dict):
             return action_view(a)
         t = s.get(StagingTarget, a.target_id)
+        if t is None:
+            raise HTTPException(404, "Staging target not found")
         incident = s.scalar(select(db.Incident).where(db.Incident.id == a.request["incident_id"],
                    db.Incident.tenant == tenant, db.Incident.source == "external",
                    db.Incident.namespace == t.namespace, db.Incident.service == t.deployment).with_for_update())

@@ -32,3 +32,24 @@ test("enterprise console verifies identity and attaches selected workspace to in
  await page.getByRole("button",{name:"Sign out"}).click();
  await expect(page.getByLabel("OIDC access token")).toHaveValue("");
 });
+
+test("staging action ledger only offers exact-plan approval to approver",async({page})=>{
+ const digest="a".repeat(64),calls:{path:string;body:unknown}[]=[];
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production"}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"approver",can_create_organization:false,organizations:[{id:"o1",name:"Stage team",role:"approver",workspaces:[{id:"stage",name:"Stage",environment:"staging",role:"approver"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/incidents",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/staging/targets",r=>r.fulfill({json:[{id:"target",namespace:"stage",deployment:"checkout",container:"app",enabled:true,policy:{min_replicas:1,max_replicas:3,allowed_images:[]}}]}));
+ await page.route("**/backend/v1/staging/actions",r=>r.fulfill({json:[{id:"action",target_id:"target",request:{action:"restart"},status:"awaiting_approval",plan:{before:{replicas:2},proposed:{replicas:2}},plan_hash:digest,result:null}]}));
+ await page.route("**/backend/v1/staging/actions/action/approve",r=>{calls.push({path:r.request().url(),body:r.request().postDataJSON()});return r.fulfill({json:{status:"approved"}})});
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("mock-approver");await page.getByRole("button",{name:"Verify identity"}).click();
+ await page.getByRole("button",{name:"Staging actions",exact:true}).click();
+ await expect(page.getByText(digest,{exact:true})).toBeVisible();
+ await expect(page.getByText("Enroll authorized target")).toHaveCount(0);
+ await expect(page.getByRole("button",{name:"Request dry-run"})).toHaveCount(0);
+ page.on("dialog",d=>d.accept());
+ await page.getByRole("button",{name:"Approve exact plan"}).click();
+ await expect.poll(()=>calls.length).toBe(1);
+ expect(calls[0].body).toEqual({plan_hash:digest,approve:true});
+});

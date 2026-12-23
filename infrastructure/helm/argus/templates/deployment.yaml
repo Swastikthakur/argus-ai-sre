@@ -32,11 +32,17 @@ spec:
                 name: {{ required "existingSecret required" $.Values.existingSecret }}
           env:
             {{- include "argus.env" $ | nindent 12 }}
+            {{- if and (eq $component "api") $.Values.oidcCASecret }}
+            - {name: SSL_CERT_FILE, value: /oidc-ca/ca.crt}
+            {{- end }}
           resources:
             {{- toYaml (index $.Values.resources $component) | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if and (eq $component "api") $.Values.oidcCASecret }}
+            - {name: oidc-ca, mountPath: /oidc-ca, readOnly: true}
+            {{- end }}
           {{- if eq $component "api" }}
           ports:
             - {name: http, containerPort: 8000}
@@ -67,6 +73,10 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if and (eq $component "api") $.Values.oidcCASecret }}
+        - name: oidc-ca
+          secret: {secretName: {{ $.Values.oidcCASecret | quote }}}
+        {{- end }}
 {{- end }}
 ---
 apiVersion: v1

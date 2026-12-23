@@ -181,6 +181,8 @@ def update_workspace(org_id: str, workspace_id: str, data: WorkspaceUpdate, subj
         if not link or link.organization_id != org_id:
             raise HTTPException(404, "Workspace not found in organization")
         ws = s.get(db.Workspace, workspace_id)
+        if ws is None:
+            raise HTTPException(404, "Workspace not found in organization")
         ws.name = data.name
         db.record_audit(s, ws.id, "workspace.renamed", actor=owner.id, name=data.name)
         result = {"id": ws.id, "name": ws.name, "environment": link.environment, "role": "operator"}

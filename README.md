@@ -15,7 +15,7 @@ ARGUS separates its public synthetic laboratory from an installable enterprise c
 - **External investigation:** [grounding, evaluation and checkpointing](docs/EXTERNAL-INVESTIGATION.md).
 - **Public sandbox:** real synthetic workload, bounded LangGraph investigation and approval-gated synthetic restoration. No real payments, notifications or arbitrary shell commands.
 
-The Kubernetes staging CI runs a disposable workload, real Prometheus discovery, HTTP failure, automatic investigation, actual approval-gated rollout and fresh application traces. Its result is not claimed until CI passes.
+A disposable Kubernetes staging run [passed](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51324089274): real Kubernetes and Prometheus discovery, 70 observed HTTP 503s, automatic deterministic investigation, a separate approval-gated Deployment restart, 12 fresh HTTP 200s and 19 verified signed audit events. The historical SLO alert correctly remained uncertain rather than being declared cleared. [Raw staging evidence](docs/staging-actual-results.json). This run used non-production test identities; a strengthened production-mode OIDC fixture is included for the next CI run.
 
 <div align="center">
   <img src="docs/captures/01-landing.jpg" width="850" alt="ARGUS real laboratory landing page"/>

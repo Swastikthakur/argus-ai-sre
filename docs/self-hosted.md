@@ -193,3 +193,9 @@ Configure `ARGUS_CONTROL_URL` (HTTPS), `ARGUS_MONITOR_NAMESPACE` and the relevan
 `ARGUS_MONITOR_SERVICES` in the env file. Allow the non-root container user
 (UID 10001) to read the mounted token securely. Docker bind-mount updates may
 require container recreation to pick up an atomically replaced host file.
+
+## Actual staging verification
+
+The [disposable Kind stage run](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51324089274) verified the actual control-plane and connector Helm deployments, PostgreSQL, Redis, Kubernetes discovery, Prometheus metrics, 70 HTTP failures, an approved Kubernetes Deployment restart, 12 successful fresh request-derived OTLP spans, and 19 HMAC audit records. No production infrastructure was modified. The [raw artifact](staging-actual-results.json) uses deterministic investigation and disposable identities. The current staging workflow upgrades this to production-mode authentication with an ephemeral TLS JWKS fixture; this is still a test identity provider, not a customer IdP.
+
+If using a private HTTPS identity provider, configure `oidcCASecret` in the control-plane chart with an existing Secret containing a trusted CA bundle named `ca.crt`. Include the required trust roots. Never store the identity provider's private signing key in ARGUS.

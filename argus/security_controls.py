@@ -25,12 +25,12 @@ def distributed_allow(key: str, maximum: int = 120, now_seconds: float | None = 
     with db.Session() as session:
         insert = pg_insert if db.engine.dialect.name == "postgresql" else sqlite_insert
         stmt = insert(RateBucket).values(key=digest, window=period, count=1)
-        stmt = stmt.on_conflict_do_update(
+        reservation = stmt.on_conflict_do_update(
             index_elements=[RateBucket.key, RateBucket.window],
             set_={"count": RateBucket.count + 1},
             where=RateBucket.count < maximum,
         ).returning(RateBucket.count)
-        permitted = session.execute(stmt).scalar() is not None
+        permitted = session.execute(reservation).scalar() is not None
         session.commit()
         return permitted
 

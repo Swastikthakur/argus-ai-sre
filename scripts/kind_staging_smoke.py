@@ -5,12 +5,15 @@ import pathlib
 import secrets
 import subprocess
 import time
+import tempfile
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
 API = "http://127.0.0.1:8000"
 WORK = "http://127.0.0.1:8085"
 CONTROL = "http://argus-api.argus.svc.cluster.local:8000"
+ISSUER = "https://identity.argus.svc.cluster.local:8443"
+WORKSPACE = ""
 
 
 def run(*args, capture=False):
@@ -32,6 +35,8 @@ def request(url, method="GET", body=None, token=None, expected=200):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
+        if WORKSPACE:
+            headers["X-Argus-Workspace"] = WORKSPACE
     req = Request(url, data=json.dumps(body).encode() if body is not None else None,
                   headers=headers, method=method)
     try:
@@ -82,16 +87,50 @@ def traffic(count, status):
         "scopeSpans": [{"spans": spans}]}]}
 
 
+def identity_fixture():
+    """Real TLS JWKS endpoint and short-lived RS256 tokens in a disposable cluster."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import jwt
+
+    signing = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(signing.public_key()))
+    jwk.update(kid="staging-fixture-key", alg="RS256", use="sig")
+    with tempfile.TemporaryDirectory() as temp:
+        p = pathlib.Path(temp)
+        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+            "-subj", "/CN=identity.argus.svc.cluster.local",
+            "-addext", "subjectAltName=DNS:identity.argus.svc.cluster.local",
+            "-keyout", str(p / "tls.key"), "-out", str(p / "tls.crt"))
+        (p / "jwks.json").write_text(json.dumps({"keys": [jwk]}))
+        run("kubectl", "-n", "argus", "create", "secret", "generic", "staging-oidc-fixture",
+            *[f"--from-file={p / name}" for name in ("tls.crt", "tls.key", "jwks.json")])
+        run("kubectl", "-n", "argus", "create", "secret", "generic", "staging-oidc-ca",
+            f"--from-file=ca.crt={p / 'tls.crt'}")
+    run("kubectl", "apply", "-f", "infrastructure/staging/oidc_fixture.yaml")
+    run("kubectl", "-n", "argus", "rollout", "status", "deployment/identity", "--timeout=120s")
+
+    def token(subject):
+        return mask(jwt.encode({"sub": subject, "aud": "argus-staging", "iss": ISSUER,
+            "exp": int(time.time()) + 1800}, signing, algorithm="RS256",
+            headers={"kid": "staging-fixture-key"}))
+
+    return token
+
+
 def main():
+    global WORKSPACE
     assert run("kubectl", "config", "current-context", capture=True).strip() == "kind-argus-staging"
     password = mask(secrets.token_urlsafe(24))
     run("kubectl", "create", "namespace", "argus")
     secret("argus-db", {"password": password})
+    issue_token = identity_fixture()
     runtime = {
         "ARGUS_DATABASE_URL": mask(f"postgresql+psycopg://argus:{password}@postgres:5432/argus"),
         "ARGUS_REDIS_URL": "redis://redis:6379/0",
         "ARGUS_INTERNAL_KEY": mask(secrets.token_urlsafe(36)), "ARGUS_AUDIT_KEY": mask(secrets.token_urlsafe(36)),
         "ARGUS_PROVIDER": "deterministic",
+        "ARGUS_OIDC_ISSUER": ISSUER, "ARGUS_OIDC_JWKS_URL": ISSUER + "/jwks",
+        "ARGUS_OIDC_AUDIENCE": "argus-staging", "ARGUS_OIDC_ORG_CREATORS": '["staging-owner"]',
     }
     # Live model is optional and must be explicitly configured as an encrypted CI secret.
     if os.getenv("ARGUS_STAGING_LLM_KEY"):
@@ -103,17 +142,27 @@ def main():
     for ns, deployment in [("argus", "postgres"), ("argus", "redis"), ("staging", "checkout"), ("staging", "prometheus")]:
         run("kubectl", "-n", ns, "rollout", "status", "deployment/" + deployment, "--timeout=300s")
     run("helm", "upgrade", "--install", "argus", "infrastructure/helm/argus", "-n", "argus",
-        "--set", "production=false", "--set", "dashboard.enabled=false", "--set", "stagingRemediation=true",
+        "--set", "production=true", "--set", "dashboard.enabled=false", "--set", "stagingRemediation=true",
+        "--set", "oidcCASecret=staging-oidc-ca",
         "--wait", "--timeout", "5m")
     p_api = forward("argus", "argus-api", "8000:8000")
     p_work = forward("staging", "checkout", "8085:8080")
     try:
         wait("Control plane and checkout ready", lambda: api("/ready") and request(WORK + "/health"))
-        ws = api("/v1/auth/demo", "POST", {}, expected=201)
-        operator = mask(ws["token"])
-        approver = mask(run("kubectl", "-n", "argus", "exec", "deploy/argus-api", "--", "python", "-c",
-                           "import sys; from argus.safety import scoped_token; print(scoped_token(sys.argv[1],'approver'))",
-                           ws["workspace_id"], capture=True).strip())
+        api("/v1/auth/demo", "POST", {}, expected=403)
+        operator = issue_token("staging-owner")
+        approver = issue_token("staging-approver")
+        org = api("/v1/enterprise/organizations", "POST", {"name": "Disposable staging organization",
+            "workspace_name": "Checkout staging", "environment": "staging"}, operator, 201)
+        WORKSPACE = org["workspaces"][0]["id"]
+        ws = {"workspace_id": WORKSPACE}
+        invitation = api(f"/v1/enterprise/organizations/{org['id']}/invitations", "POST",
+            {"subject": "staging-approver", "role": "approver"}, operator, 201)
+        api("/v1/enterprise/invitations/accept", "POST", {"token": mask(invitation["token"])}, approver)
+        assert api("/v1/auth/me", token=approver)["role"] == "approver"
+        assert api("/v1/auth/me", token=operator)["role"] == "operator"
+        api("/v1/auth/me", token=issue_token("unauthorized-outsider"), expected=403)
+        print("TLS JWKS identity, organization, invitation and workspace roles verified", flush=True)
         obs = api("/v1/infrastructure/connectors", "POST", {"name": "staging", "environment": "staging"},
                   operator, 201)
         target = api("/v1/staging/targets", "POST", {"namespace": "staging", "deployment": "checkout",
@@ -182,7 +231,7 @@ def main():
         after = api(f"/v1/incidents/{incident['id']}", token=operator)
         audit = api("/v1/audit/verify", token=operator)
         assert audit["valid"]
-        evidence = {"environment": "disposable Kind cluster", "connection": connection,
+        evidence = {"environment": "disposable Kind cluster", "identity": "TLS JWKS RS256 fixture; production mode", "connection": connection,
                     "failed_http_requests": 70, "fresh_recovered_http_requests": 12,
                     "incident": after, "rollout": recovered, "application_verification": verified, "audit": audit}
         pathlib.Path("staging-actual-results.json").write_text(json.dumps(evidence, indent=2))
