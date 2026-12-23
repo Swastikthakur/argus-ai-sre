@@ -1,0 +1,82 @@
+{{- range $component := list "api" "worker" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "argus.labels" $ | nindent 4 }}
+spec:
+  replicas: {{ if eq $component "api" }}{{ $.Values.apiReplicas }}{{ else }}{{ $.Values.workerReplicas }}{{ end }}
+  selector:
+    matchLabels:
+      {{- include "argus.labels" $ | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  template:
+    metadata:
+      labels:
+        {{- include "argus.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: {{ $component }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "argus.podSecurity" $ | nindent 8 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ $.Values.backendImage | quote }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          securityContext:
+            {{- include "argus.containerSecurity" $ | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ required "existingSecret required" $.Values.existingSecret }}
+          env:
+            {{- include "argus.env" $ | nindent 12 }}
+          resources:
+            {{- toYaml (index $.Values.resources $component) | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          {{- if eq $component "api" }}
+          ports:
+            - {name: http, containerPort: 8000}
+          startupProbe:
+            httpGet: {path: /health, port: http}
+            failureThreshold: 30
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /ready, port: http}
+            periodSeconds: 5
+          {{- else }}
+          command: ["python", "-m", "argus.worker"]
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import os,time; assert time.time()-os.stat('/tmp/argus-worker-heartbeat').st_mtime < 180"]
+            periodSeconds: 15
+            timeoutSeconds: 6
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import os,time; assert time.time()-os.stat('/tmp/argus-worker-heartbeat').st_mtime < 300"]
+            initialDelaySeconds: 180
+            periodSeconds: 30
+            failureThreshold: 3
+          {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-api
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "argus.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - {name: http, port: 8000, targetPort: http}

@@ -2,6 +2,7 @@
 
 import os
 import asyncio
+from pathlib import Path
 import time
 from sqlalchemy import select
 from argus import db
@@ -89,6 +90,7 @@ def recover_stale(limit=5):
 def worker():
     db.init_db()
     delay = 3
+    last_housekeeping = 0.0
     while True:
         try:
             process_jobs()
@@ -97,6 +99,18 @@ def worker():
                 from argus.production import sweep
 
                 sweep()
+                from argus.investigation_worker import dispatch_external_investigations
+
+                dispatch_external_investigations()
+            if time.monotonic() - last_housekeeping > 60:
+                from argus.security_controls import enforce_retention, reap_rate_buckets
+                from argus.audit_anchor import publish_audit_heads
+
+                reap_rate_buckets()
+                enforce_retention()
+                publish_audit_heads()
+                last_housekeeping = time.monotonic()
+            Path("/tmp/argus-worker-heartbeat").touch()
             delay = 3
         except Exception as exc:
             # Avoid silent worker death on transient dependency issues; no secret values in logs.

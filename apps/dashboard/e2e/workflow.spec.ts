@@ -1,6 +1,8 @@
 import {test,expect} from "@playwright/test";
 test("real observed incident, investigation and approved recovery",async({page},testInfo)=>{
  await page.goto("/");
+ await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();
+ await page.getByRole("link",{name:"Try Demo"}).first().click();
  await page.screenshot({path:testInfo.outputPath("01-landing.png")});
  await page.getByRole("button",{name:"Launch laboratory"}).click();
  await expect(page.getByRole("region",{name:"Guided tour"})).toBeVisible({timeout:30000});

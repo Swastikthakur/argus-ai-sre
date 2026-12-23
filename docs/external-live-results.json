@@ -1,0 +1,200 @@
+{
+  "cases": [
+    {
+      "case": "dependency_timeout",
+      "provider": "groq",
+      "live_hypotheses": 2,
+      "tokens": 1600,
+      "error": null,
+      "rejections": {},
+      "top_service": "checkout",
+      "expected_service": "inventory",
+      "top_service_matches": false,
+      "all_citations_resolve": true,
+      "uncertainty_preserved": true,
+      "late_deployment_excluded": true,
+      "hypotheses": [
+        {
+          "service": "checkout",
+          "cause": "High error rate and latency in checkout traces (503) suggest downstream inventory timeouts causing degraded checkout responses.",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t1",
+            "w1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        },
+        {
+          "service": "inventory",
+          "cause": "Repeated 504 errors and a log about connection pool acquisition timeout indicate inventory service unable to obtain DB connections.",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t2",
+            "t4",
+            "l1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        }
+      ]
+    },
+    {
+      "case": "deployment_precedes_regression",
+      "provider": "groq",
+      "live_hypotheses": 2,
+      "tokens": 1737,
+      "error": null,
+      "rejections": {},
+      "top_service": "gateway",
+      "expected_service": "identity",
+      "top_service_matches": false,
+      "all_citations_resolve": true,
+      "uncertainty_preserved": true,
+      "late_deployment_excluded": true,
+      "hypotheses": [
+        {
+          "service": "gateway",
+          "cause": "gateway returned 503 errors, possibly triggered by downstream identity failures",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        },
+        {
+          "service": "identity",
+          "cause": "identity service showed 500 errors and key\u2011loading failures, indicating internal degradation",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t2",
+            "l1",
+            "w2",
+            "d1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        }
+      ]
+    },
+    {
+      "case": "competing_saturation",
+      "provider": "groq",
+      "live_hypotheses": 3,
+      "tokens": 1624,
+      "error": null,
+      "rejections": {},
+      "top_service": "orders",
+      "expected_service": "database",
+      "top_service_matches": false,
+      "all_citations_resolve": true,
+      "uncertainty_preserved": true,
+      "late_deployment_excluded": true,
+      "hypotheses": [
+        {
+          "service": "orders",
+          "cause": "Orders service returned 503 errors, likely due to internal request handling slowdown.",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t1",
+            "t3"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        },
+        {
+          "service": "database",
+          "cause": "Database traces show 504 errors and logs indicate session exhaustion, possibly propagating failures to orders.",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "t2",
+            "t4",
+            "l1",
+            "w1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        },
+        {
+          "service": "cache",
+          "cause": "Cache evictions elevated earlier, but later healthy traces suggest cache not the root cause.",
+          "confidence": "insufficient evidence",
+          "supporting_evidence": [
+            "l2"
+          ],
+          "contradictory_evidence": [
+            "t5"
+          ],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        }
+      ]
+    },
+    {
+      "case": "single_alert_ambiguous",
+      "provider": "groq",
+      "live_hypotheses": 1,
+      "tokens": 772,
+      "error": null,
+      "rejections": {},
+      "top_service": "edge",
+      "expected_service": null,
+      "top_service_matches": null,
+      "all_citations_resolve": true,
+      "uncertainty_preserved": true,
+      "late_deployment_excluded": true,
+      "hypotheses": [
+        {
+          "service": "edge",
+          "cause": "Increased latency likely due to a performance degradation event",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "a1"
+          ],
+          "contradictory_evidence": [
+            "w1"
+          ],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        }
+      ]
+    },
+    {
+      "case": "post_failure_release",
+      "provider": "groq",
+      "live_hypotheses": 1,
+      "tokens": 1079,
+      "error": null,
+      "rejections": {},
+      "top_service": "payments",
+      "expected_service": "payments",
+      "top_service_matches": true,
+      "all_citations_resolve": true,
+      "uncertainty_preserved": true,
+      "late_deployment_excluded": true,
+      "hypotheses": [
+        {
+          "service": "payments",
+          "cause": "TLS handshake expiration causing upstream connection errors and 502 responses",
+          "confidence": "tentative",
+          "supporting_evidence": [
+            "l1",
+            "w1",
+            "t1"
+          ],
+          "contradictory_evidence": [],
+          "next_action": "Operator should compare cited observations, trace origins and fresh telemetry",
+          "basis": "live_model"
+        }
+      ]
+    }
+  ],
+  "actual_live_cases": 5
+}

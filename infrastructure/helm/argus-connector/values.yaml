@@ -1,0 +1,20 @@
+image: argus-backend:local
+imagePullPolicy: IfNotPresent
+existingSecret: argus-connector
+monitorNamespace: staging
+services: ""
+prometheusURL: ""
+lokiURL: ""
+alertmanagerURL: ""
+githubRepo: ""
+httpCounter: http_requests_total
+allowLocalHttp: false
+resources:
+  requests: {cpu: 50m, memory: 128Mi}
+  limits: {cpu: 250m, memory: 256Mi}
+actions:
+  enabled: false
+  existingSecret: argus-actions
+  deployment: checkout
+  workspaceID: ""
+  allowedImages: ""

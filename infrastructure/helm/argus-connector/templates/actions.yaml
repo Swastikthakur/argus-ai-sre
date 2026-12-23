@@ -1,0 +1,78 @@
+{{- if .Values.actions.enabled }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-actions
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-actions
+  namespace: {{ .Values.monitorNamespace }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: [{{ required "staging deployment name required" .Values.actions.deployment | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-actions
+  namespace: {{ .Values.monitorNamespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-actions
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-actions
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-actions
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: actions
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: actions
+    spec:
+      serviceAccountName: {{ .Release.Name }}-actions
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: actions
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["python", "-m", "connectors.kubernetes_actions"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          env:
+            - {name: ARGUS_STAGING_REMEDIATION, value: "1"}
+            - {name: ARGUS_DISPOSABLE_KIND_HTTP, value: {{ ternary "1" "0" .Values.allowLocalHttp | quote }}}
+            - {name: ARGUS_STAGING_ALLOWED_IMAGES, value: {{ .Values.actions.allowedImages | quote }}}
+            - {name: ARGUS_STAGING_NAMESPACE, value: {{ .Values.monitorNamespace | quote }}}
+            - {name: ARGUS_STAGING_DEPLOYMENT, value: {{ .Values.actions.deployment | quote }}}
+            - {name: ARGUS_WORKSPACE_ID, value: {{ required "workspaceID required for actions" .Values.actions.workspaceID | quote }}}
+            - name: ARGUS_API_URL
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.actions.existingSecret }}, key: control-url}
+            - name: ARGUS_CONNECTOR_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.actions.existingSecret }}, key: token}
+{{- end }}

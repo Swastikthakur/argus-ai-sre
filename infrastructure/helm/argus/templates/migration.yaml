@@ -1,0 +1,30 @@
+{{- if .Values.migrations.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-migrate
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 4
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "argus.podSecurity" . | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ .Values.backendImage | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["alembic", "-c", "infrastructure/alembic.ini", "upgrade", "head"]
+          envFrom:
+            - secretRef:
+                name: {{ required "existingSecret required" .Values.existingSecret }}
+          env:
+            {{- include "argus.env" . | nindent 12 }}
+          securityContext:
+            {{- include "argus.containerSecurity" . | nindent 12 }}
+{{- end }}

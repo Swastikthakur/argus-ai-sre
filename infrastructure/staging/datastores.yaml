@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: postgres, namespace: argus}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          env:
+            - {name: POSTGRES_USER, value: argus}
+            - {name: POSTGRES_DB, value: argus}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: argus-db, key: password}}
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: [pg_isready, -U, argus]}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres, namespace: argus}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: argus}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{containerPort: 6379}]
+          readinessProbe: {exec: {command: [redis-cli, ping]}, periodSeconds: 2}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: argus}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379}]

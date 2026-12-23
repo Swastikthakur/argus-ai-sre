@@ -2,6 +2,8 @@
 from alembic import context
 from argus import db
 
+db.register_models()
+
 def upgrade():
     with db.engine.connect() as connection:
         context.configure(connection=connection,target_metadata=db.Base.metadata)

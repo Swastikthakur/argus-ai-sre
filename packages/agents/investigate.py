@@ -146,7 +146,7 @@ def deterministic_hypotheses(evidence):
 
 
 def reserve_provider():
-    if os.getenv("ARGUS_PUBLIC_DEMO") != "1":
+    if os.getenv("ARGUS_PUBLIC_DEMO") != "1" and "ARGUS_DAILY_AI_CALLS" not in os.environ:
         return True
     day = datetime.now(timezone.utc).date().isoformat()
     with db.Session() as s:

@@ -11,6 +11,7 @@ from fastapi import Header, HTTPException
 from sqlalchemy import select, func
 
 from argus import db
+from argus.enterprise_models import OrganizationWorkspace
 
 SERVICES = ("gateway", "users", "orders", "inventory", "payments", "notifications")
 DEPENDENCIES = {
@@ -77,7 +78,10 @@ def create_workspace():
     return tenant, token
 
 
-def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
+def session_actor(
+    authorization: str = Header(default=""), x_argus_workspace: str = Header(default="")
+) -> tuple[str, str]:
+    workspace_id = x_argus_workspace if isinstance(x_argus_workspace, str) else ""
     if not authorization.startswith("Bearer "):
         raise HTTPException(401, "Bearer token required")
     production = os.getenv("ARGUS_PRODUCTION") == "1"
@@ -86,14 +90,22 @@ def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
         if not production:
             workspace = s.scalar(select(db.Workspace).where(db.Workspace.token_hash == digest(raw)))
             if workspace is not None and workspace.created > db.now() - 86400:
+                if s.get(OrganizationWorkspace, workspace.id) is not None:
+                    raise HTTPException(403, "Enterprise workspaces are unavailable in demo mode")
+                if workspace_id and workspace_id != workspace.id:
+                    raise HTTPException(403, "Token is bound to another workspace")
                 return workspace.id, "operator"
         token = s.get(db.AccessToken, digest(raw))
         if token and not token.revoked and token.expires > db.now() and (not production or token.role == "connector"):
+            if not production and s.get(OrganizationWorkspace, token.tenant) is not None:
+                raise HTTPException(403, "Enterprise workspaces are unavailable in demo mode")
+            if workspace_id and workspace_id != token.tenant:
+                raise HTTPException(403, "Token is bound to another workspace")
             return token.tenant, token.role
     if production:
         from argus.identity import authenticate
 
-        tenant, role = authenticate(raw)
+        tenant, role = authenticate(raw, workspace_id)
         with db.Session() as s:
             if s.get(db.Workspace, tenant) is None:
                 raise HTTPException(403, "Workspace not provisioned")
@@ -101,22 +113,22 @@ def session_actor(authorization: str = Header(default="")) -> tuple[str, str]:
     raise HTTPException(401, "Invalid or expired session")
 
 
-def actor(authorization: str = Header(default="")) -> str:
-    tenant, role = session_actor(authorization)
+def actor(authorization: str = Header(default=""), x_argus_workspace: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization, x_argus_workspace)
     if role not in ("operator", "viewer", "approver"):
         raise HTTPException(403, "Workspace access role required")
     return tenant
 
 
-def operator(authorization: str = Header(default="")) -> str:
-    tenant, role = session_actor(authorization)
+def operator(authorization: str = Header(default=""), x_argus_workspace: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization, x_argus_workspace)
     if role != "operator":
         raise HTTPException(403, "Operator role required")
     return tenant
 
 
-def approver(authorization: str = Header(default="")) -> str:
-    tenant, role = session_actor(authorization)
+def approver(authorization: str = Header(default=""), x_argus_workspace: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization, x_argus_workspace)
     if role != ("approver" if os.getenv("ARGUS_PRODUCTION") == "1" else "operator"):
         raise HTTPException(403, "Approval role required")
     return tenant
@@ -142,8 +154,8 @@ def viewer_token(tenant: str):
     return scoped_token(tenant, "viewer")
 
 
-def connector_actor(authorization: str = Header(default="")) -> str:
-    tenant, role = session_actor(authorization)
+def connector_actor(authorization: str = Header(default=""), x_argus_workspace: str = Header(default="")) -> str:
+    tenant, role = session_actor(authorization, x_argus_workspace)
     if role != "connector":
         raise HTTPException(403, "Connector role required")
     if os.getenv("ARGUS_PUBLIC_DEMO") == "1":
@@ -152,11 +164,14 @@ def connector_actor(authorization: str = Header(default="")) -> str:
 
 
 def assert_internal(key: str, tenant: str) -> None:
+    require_lab()
     if not hmac.compare_digest(key, INTERNAL_KEY):
         raise HTTPException(403, "Internal demo service only")
     with db.Session() as s:
         if s.get(db.Workspace, tenant) is None:
             raise HTTPException(404, "Workspace not found")
+        if s.get(OrganizationWorkspace, tenant) is not None:
+            raise HTTPException(403, "Enterprise workspaces cannot be used by the synthetic lab")
 
 
 def active_fault(tenant: str, service: str):

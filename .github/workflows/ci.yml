@@ -62,3 +62,32 @@ jobs:
       - run: python -m packages.evaluation.run --variants 1 --output /tmp/evaluation-ci.json
       - uses: actions/upload-artifact@v4
         with: {name: actual-evaluation-sample,path: /tmp/evaluation-ci.json}
+  actual-kubernetes-staging:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: azure/setup-helm@v4
+        with: {version: 'v3.18.6'}
+      - uses: helm/kind-action@v1
+        with: {cluster_name: argus-staging}
+      - run: |
+          docker build -f infrastructure/docker/Dockerfile -t argus-backend:local .
+          docker build -f infrastructure/staging/Dockerfile -t argus-staging-checkout:local .
+          kind load docker-image --name argus-staging argus-backend:local argus-staging-checkout:local
+          helm lint infrastructure/helm/argus
+          helm lint infrastructure/helm/argus-connector
+      - run: python scripts/kind_staging_smoke.py
+        env:
+          ARGUS_STAGING_LLM_KEY: ${{ secrets.ARGUS_STAGING_LLM_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: actual-kubernetes-staging-results,path: staging-actual-results.json}
+      - if: always()
+        run: |
+          kubectl get pods -A
+          kubectl -n argus logs deploy/argus-api --tail=100 || true
+          kubectl -n argus logs deploy/argus-worker --tail=100 || true
+          kubectl -n argus get events --sort-by=.lastTimestamp

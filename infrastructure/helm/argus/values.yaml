@@ -1,0 +1,26 @@
+backendImage: argus-backend:local
+dashboardImage: argus-dashboard:local
+imagePullPolicy: IfNotPresent
+existingSecret: argus-runtime
+# Secure-by-default. Explicitly set false only in disposable staging clusters.
+production: true
+stagingRemediation: false
+apiReplicas: 1
+workerReplicas: 1
+dashboard:
+  enabled: true
+  replicas: 1
+# Existing Secret contains all runtime env vars listed in docs/self-hosted.md.
+# Database and Redis must be provisioned independently (no embedded data stores).
+migrations:
+  enabled: true
+resources:
+  api:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  worker:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  dashboard:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}

@@ -5,11 +5,17 @@
 
 **Agentic AI SRE and controlled incident response** · development preview
 
-[Live sandbox](https://argus-ai-sre-kappa.vercel.app/) · [Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md) · [Enterprise release gates](docs/RELEASE-GATES.md)
+[Product](https://argus-ai-sre-kappa.vercel.app/) · [Try sandbox](https://argus-ai-sre-kappa.vercel.app/demo) · [Self-hosted installation](docs/self-hosted.md) · [Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md) · [Enterprise release gates](docs/RELEASE-GATES.md)
 
 </div>
 
-ARGUS runs a synthetic commerce workload, collects actual request telemetry, opens incidents from observed failures and latency, investigates with a bounded LangGraph pipeline, and proposes explicitly authorized restoration. The demonstration never sends real payment or notification actions and cannot run arbitrary shell commands.
+ARGUS separates its public synthetic laboratory from an installable enterprise control plane. Organizations, workspaces and role-scoped operators can connect an outbound telemetry collector to their own infrastructure; monitored data is not accepted by the hosted public sandbox. External investigation uses bounded evidence, competing hypotheses and explicit uncertainty. Approved staging changes require a separate scoped connector and independent application recovery evidence. Production readiness requires deployment-specific validation; no customer production deployment is claimed.
+
+- **Company installation:** [Helm, OIDC, PostgreSQL, Redis and connector setup](docs/self-hosted.md).
+- **External investigation:** [grounding, evaluation and checkpointing](docs/EXTERNAL-INVESTIGATION.md).
+- **Public sandbox:** real synthetic workload, bounded LangGraph investigation and approval-gated synthetic restoration. No real payments, notifications or arbitrary shell commands.
+
+The Kubernetes staging CI runs a disposable workload, real Prometheus discovery, HTTP failure, automatic investigation, actual approval-gated rollout and fresh application traces. Its result is not claimed until CI passes.
 
 <div align="center">
   <img src="docs/captures/01-landing.jpg" width="850" alt="ARGUS real laboratory landing page"/>

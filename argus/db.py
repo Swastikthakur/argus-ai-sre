@@ -241,7 +241,15 @@ def configure(url: str | None = None):
     Session = sessionmaker(engine, expire_on_commit=False)
 
 
+def register_models():
+    # Separate modules keep enterprise feature migrations additive.
+    from argus import connector_models, enterprise_models, remediation_models, security_models
+
+    return (connector_models, enterprise_models, remediation_models, security_models)
+
+
 def init_db():
+    register_models()
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
             if not conn.exec_driver_sql("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname='vector')").scalar():

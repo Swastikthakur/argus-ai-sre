@@ -8,7 +8,7 @@ import time
 import json
 from collections import defaultdict, deque
 from fastapi import FastAPI, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse, PlainTextResponse
 from sqlalchemy.exc import OperationalError
 from pydantic import BaseModel, Field
 from sqlalchemy import select, func
@@ -44,6 +44,11 @@ from packages.telemetry.collect import spans, serial, aggregate
 from packages.telemetry.detection import detect
 from packages.agents.investigate import investigate
 from packages.remediation.actions import decide, emergency_stop, verify_recovery
+from argus.enterprise import router as enterprise_router
+from argus.infrastructure import router as infrastructure_router
+from argus.staging_remediation import router as staging_router
+from argus.security_controls import router as security_router, distributed_allow
+from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
 
 
 @asynccontextmanager
@@ -56,25 +61,65 @@ async def lifespan(app):
 
 
 app = FastAPI(title="ARGUS AI SRE", version="0.1.0", lifespan=lifespan)
+for router in (enterprise_router, infrastructure_router, staging_router, security_router):
+    app.include_router(router)
+registry = CollectorRegistry()
+api_requests = Counter(
+    "argus_api_requests_total", "Control plane requests", ["method", "route", "status"], registry=registry
+)
+api_latency = Histogram(
+    "argus_api_request_duration_seconds", "Control plane response latency", ["method", "route"], registry=registry
+)
 limits: dict[str, deque[float]] = defaultdict(deque)
 
 
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    key = request.client.host if request.client else "unknown"
-    if len(limits) > 10000:
-        limits.clear()
-    bucket = limits[key]
-    now = time.monotonic()
-    while bucket and bucket[0] < now - 60:
-        bucket.popleft()
-    if len(bucket) >= 120:
-        return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429)
-    bucket.append(now)
+    ip = request.client.host if request.client else "unknown"
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > 1_200_000:
+        return JSONResponse({"detail": "Request body exceeds the configured limit"}, status_code=413)
+    if request.url.path not in ("/health", "/ready", "/metrics"):
+        if os.getenv("ARGUS_PRODUCTION") == "1":
+            try:
+                token = request.headers.get("authorization", "")
+                ip_ok = await asyncio.to_thread(distributed_allow, "ip:" + ip, 600)
+                actor_ok = (
+                    await asyncio.to_thread(distributed_allow, token, 120) if token.startswith("Bearer ") else True
+                )
+                permitted = ip_ok and actor_ok
+            except OperationalError:
+                return JSONResponse({"detail": "Rate limit store temporarily unavailable"}, status_code=503)
+        else:
+            if len(limits) > 10000:
+                limits.clear()
+            bucket = limits[ip]
+            current = time.monotonic()
+            while bucket and bucket[0] < current - 60:
+                bucket.popleft()
+            permitted = len(bucket) < 120
+            if permitted:
+                bucket.append(current)
+        if not permitted:
+            return JSONResponse({"detail": "Rate limit exceeded"}, status_code=429, headers={"Retry-After": "60"})
+    started = time.monotonic()
     request_id = db.uid()
     response = await call_next(request)
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    method = (
+        request.method if request.method in ("GET", "POST", "PATCH", "DELETE", "PUT", "HEAD", "OPTIONS") else "OTHER"
+    )
+    api_requests.labels(method, route, str(response.status_code)).inc()
+    api_latency.labels(method, route).observe(time.monotonic() - started)
     response.headers["X-Request-ID"] = request_id
     return response
+
+
+@app.get("/metrics", include_in_schema=False)
+def control_metrics():
+    if os.getenv("ARGUS_PUBLIC_DEMO") == "1":
+        raise HTTPException(404, "Not found")
+    return PlainTextResponse(generate_latest(registry).decode(), media_type=CONTENT_TYPE_LATEST)
 
 
 @app.exception_handler(OperationalError)

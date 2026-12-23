@@ -37,7 +37,21 @@ SENSITIVE_KEYS = {
     "cookie",
     "set-cookie",
     "email",
+    "refresh_token",
+    "session_token",
+    "client_secret",
+    "private_key",
+    "phone",
+    "phone_number",
+    "customer_name",
+    "full_name",
+    "personal_id",
+    "card_number",
+    "credit_card",
+    "passport_number",
+    "ssn",
 }
+SENSITIVE_NORMALIZED = {re.sub(r"[^a-z0-9]", "", key) for key in SENSITIVE_KEYS}
 
 
 def redact(value, depth=0):
@@ -45,7 +59,7 @@ def redact(value, depth=0):
         return "[TRUNCATED]"
     if isinstance(value, dict):
         return {
-            str(k)[:80]: ("[REDACTED]" if str(k).lower() in SENSITIVE_KEYS else redact(v, depth + 1))
+            str(k)[:80]: ("[REDACTED]" if re.sub(r"[^a-z0-9]", "", str(k).lower()) in SENSITIVE_NORMALIZED else redact(v, depth + 1))
             for k, v in list(value.items())[:40]
         }
     if isinstance(value, list):

@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-collector
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Values.monitorNamespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-collector
+  namespace: {{ .Values.monitorNamespace }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-collector
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-collector
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-collector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: collector
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: collector
+    spec:
+      serviceAccountName: {{ .Release.Name }}-collector
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: collector
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["python", "-m", "connectors.collector"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          env:
+            - {name: ARGUS_MANAGED_CONNECTOR, value: "1"}
+            - {name: ARGUS_ALLOW_LOCAL_HTTP, value: {{ ternary "1" "0" .Values.allowLocalHttp | quote }}}
+            - {name: ARGUS_MONITOR_NAMESPACE, value: {{ .Values.monitorNamespace | quote }}}
+            - {name: ARGUS_MONITOR_SERVICES, value: {{ .Values.services | quote }}}
+            - {name: ARGUS_MONITOR_PROMETHEUS_URL, value: {{ .Values.prometheusURL | quote }}}
+            - {name: ARGUS_MONITOR_LOKI_URL, value: {{ .Values.lokiURL | quote }}}
+            - {name: ARGUS_MONITOR_ALERTMANAGER_URL, value: {{ .Values.alertmanagerURL | quote }}}
+            - {name: ARGUS_MONITOR_GITHUB_REPO, value: {{ .Values.githubRepo | quote }}}
+            - {name: ARGUS_HTTP_COUNTER, value: {{ .Values.httpCounter | quote }}}
+            - {name: ARGUS_CONNECTOR_TOKEN_FILE, value: /var/run/argus/token}
+            - name: ARGUS_CONTROL_URL
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.existingSecret }}, key: control-url}
+            - name: ARGUS_GITHUB_READ_TOKEN
+              valueFrom:
+                secretKeyRef: {name: {{ .Values.existingSecret }}, key: github-token, optional: true}
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import os,time; assert time.time()-os.stat('/tmp/argus-connector-heartbeat').st_mtime < 180"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: credentials
+              mountPath: /var/run/argus
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: credentials
+          secret:
+            secretName: {{ .Values.existingSecret }}
+            items:
+              - {key: token, path: token}

@@ -1,0 +1,226 @@
+"""Exercise enterprise onboarding via the HTTP API with locally signed OIDC access tokens."""
+
+from types import SimpleNamespace
+import json
+import time
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+from argus import db, identity
+from argus.api import app, limits
+from argus.enterprise_models import OrganizationInvitation
+
+
+@pytest.fixture
+def enterprise(tmp_path, monkeypatch):
+    db.configure("sqlite:///" + str(tmp_path / "enterprise-onboarding.db"))
+    monkeypatch.setenv("ARGUS_PRODUCTION", "1")
+    monkeypatch.setenv("ARGUS_INTERNAL_KEY", "local-test-only-" * 4)
+    monkeypatch.setenv("ARGUS_AUDIT_KEY", "local-test-audit-only-" * 3)
+    monkeypatch.delenv("ARGUS_PUBLIC_DEMO", raising=False)
+    monkeypatch.setenv("ARGUS_OIDC_ISSUER", "https://identity.example.test")
+    monkeypatch.setenv("ARGUS_OIDC_AUDIENCE", "argus")
+    monkeypatch.setenv("ARGUS_OIDC_JWKS_URL", "https://identity.example.test/jwks")
+    monkeypatch.setenv("ARGUS_OIDC_SUBJECTS", "{}")
+    monkeypatch.setenv("ARGUS_OIDC_ORG_CREATORS", json.dumps(["alice", "other-owner"]))
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    monkeypatch.setattr(
+        identity,
+        "jwks",
+        lambda _: SimpleNamespace(get_signing_key_from_jwt=lambda _: SimpleNamespace(key=private.public_key())),
+    )
+
+    def headers(subject, workspace=None):
+        token = jwt.encode(
+            {
+                "sub": subject,
+                "aud": "argus",
+                "iss": "https://identity.example.test",
+                "exp": int(time.time()) + 60,
+            },
+            private,
+            algorithm="RS256",
+        )
+        result = {"Authorization": "Bearer " + token}
+        if workspace:
+            result["X-Argus-Workspace"] = workspace
+        return result
+
+    db.init_db()
+    limits.clear()
+    with TestClient(app) as client:
+        yield client, headers
+
+
+def organization(client, headers, owner, label):
+    response = client.post(
+        "/v1/enterprise/organizations",
+        headers=headers(owner),
+        json={
+            "name": label,
+            "workspace_name": label + " stage",
+            "environment": "staging",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def invite(client, headers, org, owner, subject, role):
+    response = client.post(
+        f"/v1/enterprise/organizations/{org}/invitations",
+        headers=headers(owner),
+        json={
+            "subject": subject,
+            "role": role,
+        },
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def accept(client, headers, subject, token):
+    return client.post("/v1/enterprise/invitations/accept", headers=headers(subject), json={"token": token})
+
+
+def test_verified_org_enrollment_and_tenant_isolation(enterprise):
+    client, headers = enterprise
+    assert client.get("/v1/enterprise/me").status_code == 401
+    profile = client.get("/v1/enterprise/me", headers=headers("stranger")).json()
+    assert profile == {"subject": "stranger", "can_create_organization": False, "organizations": []}
+    denied = client.post(
+        "/v1/enterprise/organizations",
+        headers=headers("stranger"),
+        json={
+            "name": "Unauthorized",
+            "workspace_name": "staging",
+            "environment": "staging",
+        },
+    )
+    assert denied.status_code == 403
+    first = organization(client, headers, "alice", "First")
+    second = organization(client, headers, "other-owner", "Other")
+    primary, foreign = first["workspaces"][0]["id"], second["workspaces"][0]["id"]
+    assert client.get("/v1/auth/me", headers=headers("alice", primary)).json() == {
+        "workspace_id": primary,
+        "role": "operator",
+    }
+    assert client.get("/v1/auth/me", headers=headers("alice", foreign)).status_code == 403
+    assert (
+        client.get(f"/v1/enterprise/organizations/{second['id']}/members", headers=headers("alice")).status_code == 403
+    )
+    assert (
+        client.patch(
+            f"/v1/enterprise/organizations/{first['id']}/workspaces/{foreign}",
+            headers=headers("alice"),
+            json={"name": "Cross-tenant edit"},
+        ).status_code
+        == 404
+    )
+
+    created = client.post(
+        f"/v1/enterprise/organizations/{first['id']}/workspaces",
+        headers=headers("alice"),
+        json={
+            "name": "Main",
+            "environment": "production",
+        },
+    )
+    assert created.status_code == 201, created.text
+    third = created.json()["id"]
+    assert client.get("/v1/auth/me", headers=headers("alice")).status_code == 400
+    assert client.get("/v1/auth/me", headers=headers("alice", third)).status_code == 200
+    rename = f"/v1/enterprise/organizations/{first['id']}/workspaces/{third}"
+    assert (
+        client.patch(rename, headers=headers("alice"), json={"name": "Main renamed"}).json()["environment"]
+        == "production"
+    )
+    assert (
+        client.patch(rename, headers=headers("alice"), json={"name": "Main", "environment": "staging"}).status_code
+        == 422
+    )
+
+
+def test_invites_bound_to_identity_single_use_and_revocation(enterprise):
+    client, headers = enterprise
+    first = organization(client, headers, "alice", "First")
+    oid = first["id"]
+    workspace = first["workspaces"][0]["id"]
+    previous = invite(client, headers, oid, "alice", "operator", "operator")
+    invited = invite(client, headers, oid, "alice", "operator", "operator")
+    assert accept(client, headers, "operator", previous["token"]).status_code == 403
+    assert accept(client, headers, "imposter", invited["token"]).status_code == 403
+    assert accept(client, headers, "operator", invited["token"]).status_code == 200
+    assert accept(client, headers, "operator", invited["token"]).status_code == 403
+    with db.Session() as s:
+        row = s.get(OrganizationInvitation, invited["id"])
+        assert len(row.token_hash) == 64 and row.token_hash != invited["token"]
+    assert client.get("/v1/auth/me", headers=headers("operator", workspace)).json()["role"] == "operator"
+    assert client.get(f"/v1/enterprise/organizations/{oid}/members", headers=headers("operator")).status_code == 403
+
+    approver = invite(client, headers, oid, "alice", "approver", "approver")
+    assert accept(client, headers, "approver", approver["token"]).status_code == 200
+    assert client.get("/v1/auth/me", headers=headers("approver", workspace)).json()["role"] == "approver"
+    assert client.post("/v1/auth/connector", headers=headers("approver", workspace)).status_code == 403
+    self_invite = client.post(
+        f"/v1/enterprise/organizations/{oid}/invitations",
+        headers=headers("alice"),
+        json={
+            "subject": "alice",
+            "role": "approver",
+        },
+    )
+    assert self_invite.status_code == 409
+
+    members = client.get(f"/v1/enterprise/organizations/{oid}/members", headers=headers("alice")).json()
+    member = next(m for m in members if m["subject"] == "approver")
+    assert (
+        client.delete(
+            f"/v1/enterprise/organizations/{oid}/members/{member['id']}", headers=headers("alice")
+        ).status_code
+        == 204
+    )
+    assert client.get("/v1/auth/me", headers=headers("approver", workspace)).status_code == 403
+    assert db.verify_audit(workspace)["valid"]
+
+
+def test_enterprise_disabled_in_public_demo(tmp_path, monkeypatch):
+    db.configure("sqlite:///" + str(tmp_path / "public.db"))
+    monkeypatch.delenv("ARGUS_PRODUCTION", raising=False)
+    monkeypatch.setenv("ARGUS_PUBLIC_DEMO", "1")
+    limits.clear()
+    with TestClient(app) as client:
+        assert client.get("/v1/enterprise/me").status_code == 403
+        assert (
+            client.post(
+                "/v1/enterprise/organizations",
+                json={
+                    "name": "Unauthorized",
+                    "workspace_name": "prod",
+                    "environment": "production",
+                },
+            ).status_code
+            == 403
+        )
+
+
+def test_shared_database_demo_cannot_access_enterprise_workspace(enterprise, monkeypatch):
+    from argus.safety import digest, scoped_token
+
+    client, headers = enterprise
+    org = organization(client, headers, "alice", "Private")
+    tenant = org["workspaces"][0]["id"]
+    # Even if a deployment is accidentally pointed at the private database
+    # and an old token is present, synthetic mode must never expose that tenant.
+    known_token = "known-test-legacy-token"
+    with db.Session() as s:
+        s.get(db.Workspace, tenant).token_hash = digest(known_token)
+        s.commit()
+    viewer_token = scoped_token(tenant, "viewer")
+    monkeypatch.delenv("ARGUS_PRODUCTION", raising=False)
+    monkeypatch.setenv("ARGUS_PUBLIC_DEMO", "1")
+    for token in (known_token, viewer_token):
+        response = client.get("/v1/auth/me", headers={"Authorization": "Bearer " + token})
+        assert response.status_code == 403

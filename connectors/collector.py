@@ -11,6 +11,7 @@ import os
 import re
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 import httpx
 from argus.production import Signal, redact, NAME
 
@@ -33,12 +34,31 @@ class Collector:
             raise ValueError("Invalid metric name")
         self.control = os.environ.get("ARGUS_CONTROL_URL", "").rstrip("/")
         self.token = os.environ.get("ARGUS_CONNECTOR_TOKEN", "")
-        if self.control and not self.control.startswith(("https://", "http://127.0.0.1:", "http://argus-api:")):
-            raise ValueError("Control plane requires HTTPS or explicit local deployment")
+        self.token_file = os.getenv("ARGUS_CONNECTOR_TOKEN_FILE", "")
+        self.managed = os.getenv("ARGUS_MANAGED_CONNECTOR") == "1"
+        if self.control:
+            parsed = urlsplit(self.control)
+            # Plain HTTP is only for isolated labs explicitly opting in.
+            local = os.getenv("ARGUS_ALLOW_LOCAL_HTTP") == "1" and (
+                parsed.hostname in {"localhost", "127.0.0.1", "argus-api"}
+                or (parsed.hostname or "").endswith(".svc.cluster.local")
+            )
+            if (
+                not parsed.hostname
+                or parsed.username
+                or parsed.password
+                or parsed.query
+                or parsed.fragment
+                or (parsed.scheme != "https" and not (local and parsed.scheme == "http"))
+            ):
+                raise ValueError("Control plane requires HTTPS or explicit local lab deployment")
         self.prom = os.environ.get("ARGUS_MONITOR_PROMETHEUS_URL", "").rstrip("/")
         self.loki = os.environ.get("ARGUS_MONITOR_LOKI_URL", "").rstrip("/")
         self.github = os.environ.get("ARGUS_MONITOR_GITHUB_REPO", "")
-        self.client = client or httpx.Client(timeout=8, follow_redirects=False)
+        self.alertmanager = os.environ.get("ARGUS_MONITOR_ALERTMANAGER_URL", "").rstrip("/")
+        self.status = {}
+        self.discovered_services = 0
+        self.client = client or httpx.Client(timeout=8, follow_redirects=False, trust_env=False)
 
     def observation(self, source, kind, service, payload, observed=None, external_id=None):
         observed = observed or time.time()
@@ -100,9 +120,9 @@ class Collector:
         base = f"https://{host}:{port}"
         observations = []
         with httpx.Client(
-            verify=ca, timeout=8, follow_redirects=False, headers={"Authorization": "Bearer " + key}
+            verify=ca, timeout=8, follow_redirects=False, trust_env=False, headers={"Authorization": "Bearer " + key}
         ) as client:
-            response = client.get(base + f"/api/v1/namespaces/{self.namespace}/pods")
+            response = client.get(base + f"/api/v1/namespaces/{self.namespace}/pods", params={"limit": 200})
             response.raise_for_status()
             for pod in response.json().get("items", [])[:200]:
                 meta = pod.get("metadata", {})
@@ -120,7 +140,7 @@ class Collector:
                         service,
                         {
                             "phase": status.get("phase"),
-                            "ready": all(x.get("ready") for x in states),
+                            "ready": bool(states) and all(x.get("ready") for x in states),
                             "restart_count": sum(x.get("restartCount", 0) for x in states),
                             "pod": meta.get("name", ""),
                         },
@@ -169,7 +189,7 @@ class Collector:
         if key:
             headers["Authorization"] = "Bearer " + key
         r = self.client.get(
-            "https://api.github.com/repos/" + self.github + "/commits", params={"per_page": 5}, headers=headers
+            "https://api.github.com/repos/" + self.github + "/deployments", params={"per_page": 5}, headers=headers
         )
         r.raise_for_status()
         return [
@@ -177,35 +197,93 @@ class Collector:
                 "github",
                 "deployment",
                 service,
-                {"sha": x["sha"], "message": x.get("commit", {}).get("message", "")},
-                external_id=identity("github", x["sha"]),
+                {"sha": x["sha"], "environment": x.get("environment", ""), "deployment_id": x["id"]},
+                external_id=identity("github", x["id"]),
             )
             for x in r.json()[:5]
         ]
 
+    def alerts(self):
+        if not self.alertmanager:
+            return []
+        r = self.client.get(self.alertmanager + "/api/v2/alerts", params={"active": "true", "silenced": "false"})
+        r.raise_for_status()
+        output = []
+        for item in r.json()[:100]:
+            labels = item.get("labels", {})
+            service = labels.get("service")
+            if labels.get("namespace") != self.namespace or not service or not NAME.fullmatch(service):
+                continue
+            if self.services and service not in self.services:
+                continue
+            output.append(
+                self.observation(
+                    "alertmanager",
+                    "alert",
+                    service,
+                    {
+                        "status": "firing",
+                        "alertname": labels.get("alertname", "Alert"),
+                        "summary": item.get("annotations", {}).get("summary", ""),
+                        "severity": labels.get("severity", ""),
+                    },
+                    external_id=identity("alertmanager", item.get("fingerprint"), item.get("startsAt")),
+                )
+            )
+        return output
+
     def collect(self):
         output = []
         failures = []
-        for name, fn in [
-            ("prometheus", self.prometheus),
-            ("kubernetes", self.kubernetes),
-            ("loki", self.logs),
-            ("github", self.deployments),
+        self.status = {}
+        for name, enabled, fn in [
+            ("prometheus", bool(self.prom), self.prometheus),
+            ("kubernetes", bool(os.getenv("KUBERNETES_SERVICE_HOST")), self.kubernetes),
+            ("loki", bool(self.loki), self.logs),
+            ("github", bool(self.github) and len(self.services) == 1, self.deployments),
+            ("alertmanager", bool(self.alertmanager), self.alerts),
         ]:
+            if not enabled:
+                self.status[name] = "disabled"
+                continue
             try:
                 output.extend(fn())
+                self.status[name] = "healthy"
             except Exception as exc:
+                self.status[name] = "degraded"
                 failures.append({"source": name, "error": type(exc).__name__})
-        return output, failures
+        self.discovered_services = len({r.service for r in output})
+        # OpenTelemetry exporters use the separate authenticated OTLP endpoint.
+        self.status["opentelemetry"] = "disabled"
+        return output[:1600], failures
+
+    def authorization(self):
+        token = Path(self.token_file).read_text().strip() if self.token_file else self.token
+        if not self.control or not token:
+            raise ValueError("Connector control URL/token not configured")
+        return {"Authorization": "Bearer " + token}
+
+    def heartbeat(self):
+        if not self.managed:
+            return
+        r = self.client.post(
+            self.control + "/v1/infrastructure/heartbeat",
+            headers=self.authorization(),
+            json={
+                "integrations": self.status,
+                "discovered_services": self.discovered_services,
+            },
+        )
+        r.raise_for_status()
+        return r.json()
 
     def send(self, observations):
-        if not self.control or not self.token:
-            raise ValueError("Connector control URL/token not configured")
+        headers = self.authorization()
         result = []
         for start in range(0, len(observations), 100):
             r = self.client.post(
                 self.control + "/v1/monitor/ingest",
-                headers={"Authorization": "Bearer " + self.token},
+                headers=headers,
                 json={"signals": [o.model_dump() for o in observations[start : start + 100]]},
             )
             r.raise_for_status()
@@ -217,11 +295,18 @@ def main():
     collector = Collector()
     while True:
         observations, failures = collector.collect()
-        if observations:
-            try:
+        try:
+            if observations:
                 collector.send(observations)
-            except (httpx.HTTPError, ValueError) as exc:
-                failures.append({"source": "control", "error": type(exc).__name__})
+            collector.status["ingest"] = "healthy"
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            collector.status["ingest"] = "degraded"
+            failures.append({"source": "control", "error": type(exc).__name__})
+        try:
+            collector.heartbeat()
+            Path("/tmp/argus-connector-heartbeat").touch()
+        except (httpx.HTTPError, ValueError, OSError) as exc:
+            failures.append({"source": "heartbeat", "error": type(exc).__name__})
         # Only aggregate error names are printed. No logs, tokens or credentials.
         print({"observations": len(observations), "source_failures": failures}, flush=True)
         time.sleep(30)
