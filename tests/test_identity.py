@@ -73,3 +73,23 @@ def test_audit_detects_tampering(tmp_path, monkeypatch):
         row.payload = {"value": 999}
         s.commit()
     assert not db.verify_audit(tenant)["valid"]
+
+
+def test_signed_audit_uses_exact_timestamp(tmp_path, monkeypatch):
+    from sqlalchemy import select
+
+    monkeypatch.setenv("ARGUS_AUDIT_KEY", "audit-precision-test-" * 4)
+    db.configure("sqlite:///" + str(tmp_path / "audit-precision.db"))
+    db.init_db()
+    with db.Session() as s:
+        w = db.Workspace(token_hash="c" * 64)
+        s.add(w)
+        s.flush()
+        tenant = w.id
+        db.record_audit(s, tenant, "first")
+        db.record_audit(s, tenant, "second")
+        s.commit()
+    with db.Session() as s:
+        rows = list(s.scalars(select(db.Audit).where(db.Audit.tenant == tenant)))
+        assert all(row.created.is_integer() for row in rows)
+    assert db.verify_audit(tenant)["valid"]

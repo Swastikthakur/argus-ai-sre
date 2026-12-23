@@ -5,7 +5,7 @@
 
 **Agentic AI SRE and controlled incident response** · development preview
 
-[Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md) · [Enterprise release gates](docs/RELEASE-GATES.md)
+[Live sandbox](https://argus-ai-sre-kappa.vercel.app/) · [Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md) · [Enterprise release gates](docs/RELEASE-GATES.md)
 
 </div>
 
@@ -45,7 +45,7 @@ The full Compose profile uses independently running HTTP services, PostgreSQL/pg
 
 ## Measured results
 
-**105 measured fault variants**, 20 local backend tests; the initial 11-test suite measured 81% overall statement coverage. The constrained embedded evaluation achieved 100% root-component identification and verified recovery against the known synthetic faults; this is not a production or live-LLM accuracy claim.
+**105 measured fault variants**, 22 local backend tests; the initial 11-test suite measured 81% overall statement coverage. The constrained embedded evaluation achieved 100% root-component identification and verified recovery against the known synthetic faults; this is not a production or live-LLM accuracy claim.
 
 See [actual evaluation results](docs/evaluation-results.json) and [verification](docs/VERIFICATION.md). Results are synthetic test measurements, not production reliability or real-LLM accuracy guarantees.
 

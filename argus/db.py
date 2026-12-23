@@ -268,7 +268,9 @@ def record_audit(session, tenant: str, event_name: str, **payload):
         head = AuditHead(tenant=tenant, sequence=0, event_hash="")
         session.add(head)
         session.flush()
-    created = now()
+    # Whole seconds round-trip exactly even through a transaction pooler.
+    # The per-tenant sequence preserves complete ordering inside each second.
+    created = float(int(now()))
     sequence = head.sequence + 1
     digest = audit_digest(tenant, sequence, head.event_hash, event_name, payload, created)
     session.add(

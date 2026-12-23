@@ -28,3 +28,15 @@ against deletion of the entire chain/head and retain the key through backups.
 Do not rotate the key without a documented chain migration. Prior unsigned
 entries are reported separately. Upgrade existing databases with a verified
 backup and `alembic -c infrastructure/alembic.ini upgrade head` before restarting services.
+
+## Public recruiter sandbox
+- Live dashboard: https://argus-ai-sre-kappa.vercel.app/
+- API health: https://argus-ai-sre-api.vercel.app/health
+- Vercel Hobby hosts the Next.js dashboard and FastAPI backend as separate
+  projects. A dedicated Supabase Free project uses a restricted backend role,
+  a private schema and a transaction pooler. Credentials are server-side
+  only. The frontend proxies through its configured API URL.
+- The actual hosted demo uses embedded HTTP handlers with persistent database
+  telemetry and a bounded Groq daily quota, not a live distributed Kubernetes
+  installation. When the model fails validation or the daily quota is reached,
+  grounded deterministic investigation remains available.

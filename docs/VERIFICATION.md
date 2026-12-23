@@ -40,3 +40,14 @@ review, production rollback and real company pilot remain release gates.
 - Continuous monitoring CI [run 51311524849](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51311524849) passed all four jobs.
 - [Read-only concurrency smoke](load-smoke-results.json): 50 simultaneous ASGI requests against SQLite, 50 successful, median 441.71 ms, p95 479.19 ms, 89.73 requests/s measured in one local run. This does not define production capacity or network latency.
 - [Enterprise release gate checklist](RELEASE-GATES.md) distinguishes implemented, tested, and environment-blocked work.
+
+## Hosted public smoke check
+Using the deployed dashboard proxy, the live backend created an isolated
+workspace, generated healthy traffic, introduced the controlled payments
+error, detected an incident, and returned a grounded live Groq hypothesis
+(1,465 tokens). Human-authorized restoration then verified fresh traffic,
+resolved the incident, and recorded a verified postmortem and six trace groups.
+The cloud audit check initially exposed a floating-point timestamp round-trip
+mismatch; new audit records use an exactly representable whole-second timestamp
+and monotonically ordered per-tenant sequence. The old test chains were not
+rewritten. Reverification of the newly deployed timestamp fix is required.

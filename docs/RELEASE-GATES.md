@@ -11,7 +11,7 @@ company environment.
 | External telemetry investigation | Authenticated protocol ingestion and tests; actual distributed demo Prometheus/Loki/Jaeger | Real customer connector unverified |
 | Enterprise identity | Cryptographically signed local RSA test tokens, role restrictions | Live corporate IdP unverified |
 | Tenant isolation | Cross-workspace application/connector authorization tests | Local verified; independent review pending |
-| Production secrets | Server-side config, hashed scoped tokens, HMAC signing, revocation | Hosted secret store pending |
+| Production secrets | Server-side config, hashed scoped tokens, HMAC signing, revocation | Vercel sensitive backend variables and private Supabase schema verified |
 | Abandoned worker | Actual subprocess killed, expired lease recovered, exactly one approval | Local verified |
 | Staging remediation/rollback | Only bounded demo restoration approved and verified | No authorized staging writes |
 | Malicious actions blocked | Invalid external target, ungrounded model, and prompt injection checks | Tested in lab |
