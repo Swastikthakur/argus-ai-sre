@@ -33,6 +33,10 @@ separation, dynamic baseline, redaction, and never-seen service telemetry.
 Live customer staging validation, production identity, independent security
 review, production rollback and real company pilot remain release gates.
 
-- Enterprise identity and audit chain: the local 19-test suite verifies signed RS256 token validation, wrong audience/expiration/unmapped subject rejection, authorization, and tampering detection with a test HMAC key. No actual corporate IdP has been contacted. CI also now captures real browser images/video and exercises a disposable PostgreSQL backup/restore; those checks must pass before claiming results.
+- Enterprise identity and audit chain: the local 19-test suite verifies signed RS256 token validation, wrong audience/expiration/unmapped subject rejection, authorization, and tampering detection with a test HMAC key. No actual corporate IdP has been contacted. CI [run 51312184442](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51312184442) passed all four jobs, including the browser media capture and disposable PostgreSQL backup/restore. The backup test confirms matching workspace, incident and audit row counts in a fresh restored database; it is not a production disaster recovery test.
 
 - Worker interruption test: an independent process acquires an investigation lease and is forcibly killed before graph execution. After advancing the stored lease for a fast test, the worker retries, identifies the correct component, and creates exactly one approval. This verifies whole-investigation retry, not real distributed LangGraph checkpoint continuation or production service failover.
+
+- Continuous monitoring CI [run 51311524849](https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51311524849) passed all four jobs.
+- [Read-only concurrency smoke](load-smoke-results.json): 50 simultaneous ASGI requests against SQLite, 50 successful, median 441.71 ms, p95 479.19 ms, 89.73 requests/s measured in one local run. This does not define production capacity or network latency.
+- [Enterprise release gate checklist](RELEASE-GATES.md) distinguishes implemented, tested, and environment-blocked work.

@@ -1,0 +1,9 @@
+{
+  "environment": "isolated ASGI process and SQLite; 50 simultaneous read-only requests",
+  "requests": 50,
+  "successful": 50,
+  "elapsed_seconds": 0.5572,
+  "median_ms": 441.71,
+  "p95_ms": 479.19,
+  "requests_per_second": 89.73
+}

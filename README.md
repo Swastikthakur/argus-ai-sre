@@ -5,11 +5,27 @@
 
 **Agentic AI SRE and controlled incident response** · development preview
 
-[Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md)
+[Architecture](docs/ARCHITECTURE.md) · [Verification](docs/VERIFICATION.md) · [Feature checklist](docs/FEATURES.md) · [Walkthrough](docs/DEMO.md) · [Production monitoring](docs/PRODUCTION-MONITORING.md) · [Enterprise release gates](docs/RELEASE-GATES.md)
 
 </div>
 
 ARGUS runs a synthetic commerce workload, collects actual request telemetry, opens incidents from observed failures and latency, investigates with a bounded LangGraph pipeline, and proposes explicitly authorized restoration. The demonstration never sends real payment or notification actions and cannot run arbitrary shell commands.
+
+<div align="center">
+  <img src="docs/captures/01-landing.jpg" width="850" alt="ARGUS real laboratory landing page"/>
+  <br/>
+  <a href="docs/captures/walkthrough.mp4"><strong>▶ Watch the actual incident workflow recording</strong></a>
+  · <a href="https://github.com/Swastikthakur/argus-ai-sre/actions/runs/51312184442">Verified distributed CI</a>
+  <br/>
+  <sub>Real browser recording from CI, slowed 3× for readability; no simulated screenshots.</sub>
+</div>
+
+| Evidence-backed investigation | Approval-gated remediation |
+|---|---|
+| ![Investigation](docs/captures/02-investigation.jpg) | ![Approval](docs/captures/03-approval.jpg) |
+| **Verified postmortem** | **Service topology** |
+| ![Postmortem](docs/captures/04-postmortem.jpg) | ![Topology](docs/captures/05-topology.jpg) |
+
 
 ## Run the incident lifecycle
 
