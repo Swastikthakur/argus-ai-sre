@@ -11,7 +11,7 @@
 
 ARGUS separates its public synthetic laboratory from an installable enterprise control plane. Organizations, workspaces and role-scoped operators can connect an outbound telemetry collector to their own infrastructure; monitored data is not accepted by the hosted public sandbox. External investigation uses bounded evidence, competing hypotheses and explicit uncertainty. Approved staging changes require a separate scoped connector and independent application recovery evidence. Production readiness requires deployment-specific validation; no customer production deployment is claimed.
 
-- **Company installation:** [Helm, OIDC, PostgreSQL, Redis and connector setup](docs/self-hosted.md).
+- **Company installation:** [Helm, OIDC, PostgreSQL, Redis and connector setup](docs/self-hosted.md). [Private single-host Docker Compose installation](docs/private-single-host.md).
 - **External investigation:** [grounding, evaluation and checkpointing](docs/EXTERNAL-INVESTIGATION.md).
 - **Public sandbox:** real synthetic workload, bounded LangGraph investigation and approval-gated synthetic restoration. No real payments, notifications or arbitrary shell commands.
 

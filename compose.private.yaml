@@ -1,0 +1,124 @@
+# Private single-host control plane. Never use this against the public demo DB.
+name: argus-private
+x-runtime: &runtime
+  ARGUS_DATABASE_URL: postgresql+psycopg://argus:${ARGUS_PRIVATE_DB_PASSWORD:?required}@postgres:5432/argus
+  ARGUS_REDIS_URL: redis://:${ARGUS_PRIVATE_REDIS_PASSWORD:?required}@redis:6379/0
+  ARGUS_PRODUCTION: "1"
+  ARGUS_PUBLIC_DEMO: "0"
+  ARGUS_STAGING_REMEDIATION: "0"
+  ARGUS_SERVERLESS: "0"
+  ARGUS_PROVIDER: deterministic
+  ARGUS_INTERNAL_KEY: ${ARGUS_INTERNAL_KEY:?required}
+  ARGUS_AUDIT_KEY: ${ARGUS_AUDIT_KEY:?required}
+  ARGUS_OIDC_ISSUER: ${ARGUS_OIDC_ISSUER:?required}
+  ARGUS_OIDC_AUDIENCE: ${ARGUS_OIDC_AUDIENCE:?required}
+  ARGUS_OIDC_JWKS_URL: ${ARGUS_OIDC_JWKS_URL:?required}
+  ARGUS_OIDC_ORG_CREATORS: ${ARGUS_OIDC_ORG_CREATORS:?required}
+  ARGUS_OIDC_SUBJECTS: "{}"
+  ARGUS_BROWSER_OIDC_CLIENT_ID: ${ARGUS_BROWSER_OIDC_CLIENT_ID:-}
+  ARGUS_BROWSER_OIDC_AUTHORIZATION_URL: ${ARGUS_BROWSER_OIDC_AUTHORIZATION_URL:-}
+  ARGUS_BROWSER_OIDC_TOKEN_URL: ${ARGUS_BROWSER_OIDC_TOKEN_URL:-}
+  ARGUS_BROWSER_OIDC_REDIRECT_URI: ${ARGUS_BROWSER_OIDC_REDIRECT_URI:-}
+  ARGUS_BROWSER_OIDC_SCOPE: ${ARGUS_BROWSER_OIDC_SCOPE:-openid profile}
+  ARGUS_AUDIT_HEAD_ENDPOINT: ${ARGUS_AUDIT_HEAD_ENDPOINT:-}
+  ARGUS_AUDIT_HEAD_TOKEN: ${ARGUS_AUDIT_HEAD_TOKEN:-}
+  ARGUS_INSTANCE_ID: ${ARGUS_INSTANCE_ID:?required}
+
+x-argus: &argus
+  build: {context: ., dockerfile: infrastructure/docker/Dockerfile}
+  image: argus-private-backend:local
+  environment: *runtime
+  read_only: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=256m"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${ARGUS_PRIVATE_DB_ADMIN_PASSWORD:?required}
+      ARGUS_PRIVATE_DB_PASSWORD: ${ARGUS_PRIVATE_DB_PASSWORD:?required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infrastructure/docker/private-init-db.sh:/docker-entrypoint-initdb.d/01-argus.sh:ro
+    networks: [data]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, argus, -d, argus]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      ARGUS_PRIVATE_REDIS_PASSWORD: ${ARGUS_PRIVATE_REDIS_PASSWORD:?required}
+    command: ["sh", "-c", 'exec redis-server --appendonly yes --requirepass "$$ARGUS_PRIVATE_REDIS_PASSWORD"']
+    volumes: [redisdata:/data]
+    networks: [data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$ARGUS_PRIVATE_REDIS_PASSWORD" redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 4s
+      retries: 20
+  migrate:
+    <<: *argus
+    command: ["sh", "-ec", "python -c 'from argus.identity import assert_production_config; assert_production_config()'; alembic -c infrastructure/alembic.ini upgrade head"]
+    networks: [data]
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: "no"
+  api:
+    <<: *argus
+    restart: unless-stopped
+    networks: [data, control]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    # API is accessible only inside the Compose network, through the dashboard's reverse proxy.
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready',timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 12
+  worker:
+    <<: *argus
+    restart: unless-stopped
+    command: [python, -m, argus.worker]
+    networks: [data, control]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, python, -c, "import os,time; assert time.time()-os.stat('/tmp/argus-worker-heartbeat').st_mtime < 180"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 60s
+  dashboard:
+    build: {context: apps/dashboard, args: {ARGUS_API_URL: "http://api:8000"}}
+    image: argus-private-dashboard:local
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ports: ["127.0.0.1:3000:3000"]
+    networks: [control]
+    depends_on:
+      api: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/console').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 12
+
+networks:
+  data:
+    internal: true
+  control: {}
+
+volumes:
+  pgdata:
+  redisdata:

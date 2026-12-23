@@ -4,6 +4,9 @@ The public hosted demonstration and a self-hosted installation are separate prod
 operationally. The public demonstration does not accept customer connectors, live
 cluster telemetry, or actions. Do not point a production cluster at the demo.
 
+For an owner-approved dedicated Linux host without Kubernetes, see the [private
+single-host Compose kit](private-single-host.md). It does not provision infrastructure.
+
 ## Prerequisites
 
 - Kubernetes, Helm 3, a private or approved artifact registry, and operator-managed
