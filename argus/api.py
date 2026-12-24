@@ -50,6 +50,7 @@ from argus.browser_auth import router as browser_auth_router
 from argus.declared_topology import router as topology_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
+from argus.recovery_evidence import router as recovery_review_router
 from argus.security_controls import router as security_router, distributed_allow
 from argus.request_limits import RequestBodyLimit
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
@@ -72,6 +73,7 @@ for router in (
     enterprise_router,
     infrastructure_router,
     staging_router,
+    recovery_review_router,
     security_router,
     browser_auth_router,
     topology_router,
