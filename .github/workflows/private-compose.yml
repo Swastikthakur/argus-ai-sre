@@ -64,7 +64,10 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends age postgresql-client-16
+          # ubuntu-latest may not package the exact server major; a newer client can decode PG16 dumps.
+          sudo apt-get install -y --no-install-recommends age postgresql-client
+          pg_restore_major=$(pg_restore --version | awk '{split($3, v, "."); print v[1]}')
+          test "$pg_restore_major" -ge 16
           umask 077
           scratch=$(mktemp -d "$RUNNER_TEMP/argus-ci-backup.XXXXXX")
           compose() { docker compose --env-file "$RUNNER_TEMP/private.env" -f compose.private.yaml "$@"; }
