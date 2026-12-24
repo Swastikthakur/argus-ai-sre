@@ -16,7 +16,8 @@ were used to implement or test it.
    metric-only OAM link and the monitoring owner must confirm its exact sink.
    Approval must bind the canonical config, namespace/resource allowlist,
    nonoverlapping source and monitoring account, and STS role ARN and immutable
-   role ID. No customer alarms, logs, trace data, or cloud AI providers.
+   role ID. A separately verified source-side receipt is mandatory (below).
+   No customer alarms, logs, trace data, or cloud AI providers.
 3. The source owner must independently attest no incremental source charges
    attributable to ARGUS, with a fresh cost check within the lease. The
    independent cost watch must be authorized and operational before issuing
@@ -27,10 +28,20 @@ were used to implement or test it.
 4. Configure a dedicated private production restricted-metrics deployment
    with deterministic processing, active managed connector and workspace.
    The HTTPS server must listen on an approved loopback IP/port, with a
-   certificate bearing that exact IP SAN and the reviewed private CA.
-   Public/shared endpoints, hostname DNS paths, plain HTTP, redirects,
-   proxies, and ambient CA overrides are unsupported. The current local
-   deployment may require a compatible IP SAN before pilot activation.
+   certificate bearing that exact IP SAN or the DNS SAN app.argus.test and
+   the reviewed private CA. For the DNS origin, the transport dials only
+   the numeric 127.0.0.1 at the approved port, without resolving app.argus.test;
+   HTTP Host and TLS SNI/hostname verification remain app.argus.test.
+   The local private frontend routes the backend under the exact approved
+   control URL prefix /backend (only for app.argus.test). The digest-pinned
+   activation therefore uses https://app.argus.test:8443/backend when
+   routing through the frontend, or the pathless origin for direct/test
+   access. The sink appends only its fixed /v1 readiness and ingestion
+   routes. Arbitrary paths, encoded prefixes, queries, fragments and
+   redirects are refused. No
+   arbitrary DNS names, public/shared endpoints, plain HTTP, redirects,
+   proxies, and no ambient CA overrides. The original literal-IP option
+   remains available and requires its exact IP SAN.
 5. The owner must provision a persistent, owner-only journal once and a
    private stop switch; never recreate, truncate, relocate or replace the
    ledger. The activation pins the exact canonical journal path, device and
@@ -53,12 +64,53 @@ were used to implement or test it.
    macOS was not. Never fall back to an arbitrary credential_process or
    permanent access keys.
 
+## Private owner-to-owner source-link receipt
+
+The monitoring-side view that merely says "one linked metrics source" is
+not adequate proof of the particular source link or configuration. Do not
+guess the link ARN, relax the source ID or filter, or run an unapproved AWS
+read request to discover it.
+
+The source owner should inspect the existing link in their own approved
+source-account console, compare its exact link ARN, sink ARN, region,
+source/monitoring account IDs, resource type (CloudWatch metric only), and
+actual namespace filter to the independently approved manifest. The source
+owner supplies a JSON document matching the `SourceLinkReceipt` schema:
+`approval_sha256`, `region`, `source_account_id`, `monitoring_account_id`,
+`source_link_arn`, `monitoring_sink_arn`, `resource_types`,
+`linked_namespaces`, `exact_namespace_filter_verified`,
+`source_owner_verified`, and UTC Unix seconds `verified_at`. The owner
+must confirm the actual filter limits the shared namespaces to exactly
+those approved, with no extra resource type or namespace. This is an
+owner-verified receipt, not an AWS-signed attestation.
+
+Transmit the receipt encrypted via the existing private owner-to-owner
+channel, e.g. using an independently fingerprint-verified recipient
+encryption key. Have the source owner separately authenticate themselves
+and confirm the plaintext file's SHA-256 out of band; ciphertext encryption
+alone is not proof of the sender or link. The monitoring owner verifies
+the receipt against the approval and sink, decrypts locally outside the
+checkout into a single-link 0600 regular file in a 0700 owner directory, and
+passes its independently confirmed digest as `--source-link-receipt-sha256`
+and file as `--source-link-receipt`. The activation also pins that exact
+digest; the receipt must be verified no more than 24 hours before the
+lease starts and cannot be dated in the future. Never upload the plaintext,
+private ARN, receipt, or encryption key to Git, public communication,
+or a cloud model. Reissue the receipt when the link/filter changes.
+
+The runtime compares the receipt and independent activation to the exact
+approved source and monitoring accounts, source/sink ARNs, approval digest,
+region, metric-only type and sorted namespace allowlist before accessing
+credentials or network. A mismatched, missing, stale, or unverified receipt
+prevents even the bounded pilot. This path introduces no new OAM API call,
+source charge, credential grant, or link mutation.
+
 ## Entry point
 
 Run the module's `--help` for the required arguments. Both modes require paths
-for config, approval, lease, runtime, price evidence, activation, stop,
+for config, approval, lease, runtime, price evidence, activation, source-link receipt, stop,
 canonical journal, private CA and managed connector token; approval, lease,
-runtime, price and activation each require their independently communicated
+runtime, price, activation and source-link receipt each require their independently communicated
 SHA-256 digest. Config is pinned by its approval. CA and token are pinned by
 activation. The `Activation` model is the source of truth for exact fields.
 Do not produce an approval by simply hashing unreviewed local input.
@@ -96,9 +148,12 @@ must remain trusted.
 
 Independently verify the already-acquired credential broker, owner cost
 watch, source approval/link, exact cost and billing account, deployed
-restricted control profile, private CA/IP SAN and local filesystem state.
+restricted control profile, private CA and correct DNS/IP SAN, pinned loopback port and local filesystem state.
 The CLI supports only one manually approved lease, never an automatic watch
 or a cloud fallback. A real pilot, independent billing reconciliation
 (including metering delay), and explicit authorization are mandatory before
 any recurring operation. Synthetic test results do not prove live AWS,
 macOS credentials transport, source cost, customer connection, or delivery.
+Synthetic loopback TLS tests verify DNS-only SAN and SNI/Host preservation,
+refusal of a different certificate name or altered Host/SNI, and that only
+numeric 127.0.0.1 was resolved; no actual Mac endpoint was accessed.
