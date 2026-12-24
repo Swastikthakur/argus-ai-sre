@@ -4,6 +4,7 @@ import {ArrowRight,Cloud,Database,Activity,Layers,Server,Clock3,ChartNoAxesCombi
 import {request} from "../api";
 import {Skeleton} from "../../components/brand";
 import styles from "./restricted-overview.module.css";
+import OperationalEvidencePanel from "./operational-evidence-panel";
 
 type Resource={namespace:string;service:string;last_seen:number;metadata:Record<string,unknown>};
 type Signal={source:string;kind:string;namespace:string;service:string;observed:number;payload:Record<string,unknown>};
@@ -95,6 +96,7 @@ export default function RestrictedOverview({token,workspace,workspaceName,operat
  {resources.length>0&&<><div className={styles.sectionHeading}><div><h3>Resource inventory</h3><p>Grouped by the actual recorded resource type. Current health is unknown.</p></div><button className="secondary" onClick={openTopology}>Observed topology <ArrowRight size={16}/></button></div><Composition groups={grouped} total={resources.length}/><div className={styles.groups}>{grouped.map(([type,rows])=><article key={type}><div className={styles.groupHead}>{type==="rds"?<Database size={20}/>:type==="ecs"||type==="ec2"?<Server size={20}/>:<Cloud size={20}/>}<strong>{names[type]??type}</strong><span>{rows.length}</span></div>{rows.map(r=><button key={key(r)} className={styles.resource} aria-pressed={selected===key(r)} onClick={()=>setSelected(key(r))}><span>{r.service}<small>{ageLabel(r.last_seen)} · {missing(r).length?missing(r).length+" missing":"Recorded"}</small></span><ArrowRight size={15}/></button>)}</article>)}</div>
  <div className={styles.sectionHeading}><div><h3>Recorded metric trends</h3><p>Actual observations ordered by time. Missing values remain unknown; no interpolated samples.</p></div><button className="secondary" onClick={openMetrics}>Detailed metrics <ArrowRight size={16}/></button></div>
  <label>Choose resource<select value={selected} onChange={e=>setSelected(e.target.value)}>{resources.map(r=><option key={key(r)} value={key(r)}>{r.service} · {names[resourceType(r)]??resourceType(r)}</option>)}</select></label>
+ {chosen&&<OperationalEvidencePanel key={workspace+":"+chosen.service} token={token} workspace={workspace} resource={chosen.service}/>}
  {(historyLoading||historyFor!==selected)?<Skeleton label="Loading resource observation history" kind="metrics"/>:!timeline.length?<p>No historical inventory samples were returned for this resource. Last inventory snapshot is available in Detailed metrics.</p>:<>{historyError&&<div className="enterprise-alert" role="alert">{historyError} Showing the last available inventory snapshot only.</div>}<p className="enterprise-meta">{timeline.length} recorded {timeline.length===1?"timestamp":"timestamps"} from the latest inventory and up to 100 stored signals. {timestamp(timeline[0][0])} to {timestamp(timeline[timeline.length-1][0])}. History is bounded by retention; gaps are not zeroes.</p><div className={styles.trends}>{metricNames.map(name=><Trend key={name} name={name} samples={timeline.map(([at,v])=>({at,value:numerical(v?.[name])?v![name] as number:null}))}/>)}</div></>}
  </>}
  </>}
