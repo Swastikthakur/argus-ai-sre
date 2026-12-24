@@ -1,16 +1,14 @@
 """Signed-off, tenant-scoped sandbox restoration; never an arbitrary command."""
 
 from __future__ import annotations
-from sqlalchemy import select, func
+from sqlalchemy import select
 import asyncio
 from argus.queue import process_jobs
 from argus.knowledge import embed
 from fastapi import HTTPException
-from argus import db
+from argus import db, recovery_evidence
 from argus.demo import generate_traffic
 from argus.safety import SERVICES
-from packages.telemetry.collect import spans
-from packages.telemetry.detection import anomalous_span
 
 
 async def decide(tenant, approval_id, decision):
@@ -49,6 +47,7 @@ async def decide(tenant, approval_id, decision):
                 .with_for_update()
             )
         )
+        recovery_scope = recovery_evidence.capture_scope(s, tenant, approval, incident, faults)
         approval.status = "approved"
         approval.decided = db.now()
         for fault in faults:
@@ -64,7 +63,7 @@ async def decide(tenant, approval_id, decision):
             approval_id=approval.id,
             status="verifying",
             lease_until=db.now() + 90,
-            result={"cleared_faults": len(faults)},
+            result={"cleared_faults": len(faults), **({"recovery_scope": recovery_scope} if recovery_scope else {})},
         )
         s.add(execution)
         s.flush()
@@ -127,23 +126,18 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
             execution.status = "verification_failed"
             execution.lease_until = 0
             incident.status = "verification_failed"
+            recovery_evidence.record_outcome(s, tenant, execution, incident, [], verification_started, False)
             db.record_audit(s, tenant, "verification.failed", incident=incident_id, error=type(exc).__name__)
             s.commit()
         return {"status": "approved", "incident_status": "verification_failed", "recovered": False}
 
-    recent = [
-        row
-        for row in spans(tenant, 100, since=verification_started)
-        if row.trace_id in {t["trace_id"] for t in traffic}
-    ]
-    recovered = all(t["ok"] for t in traffic) and not any(
-        r.service == service and (r.origin_error or anomalous_span(r)) for r in recent
-    )
+    with db.Session() as s:
+        recovered, recent = recovery_evidence.verify_probe_spans(s, tenant, service, traffic, verification_started)
     if service == "notifications":
         process_jobs(limit=100, tenant=tenant)
         with db.Session() as s:
             recovered = recovered and not s.scalar(
-                select(func.count()).select_from(db.Job).where(db.Job.tenant == tenant, db.Job.status == "queued")
+                select(db.Job.id).where(db.Job.tenant == tenant, db.Job.status == "queued").limit(1)
             )
     with db.Session() as s:
         incident = s.get(db.Incident, incident_id)
@@ -199,6 +193,7 @@ async def verify_recovery(tenant, incident_id, execution_id=None, claimed=False)
                     reviewed=False,
                 )
             )
+        recovery_evidence.record_outcome(s, tenant, execution, incident, traffic, verification_started, recovered)
         db.record_audit(s, tenant, "remediation.verified", incident=incident_id, recovered=recovered)
         s.commit()
     return {"status": "approved", "incident_status": incident.status, "recovered": recovered}
