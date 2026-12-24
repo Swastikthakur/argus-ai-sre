@@ -158,7 +158,7 @@ test("restricted numeric topology is automatically populated, read-only and clea
  await expect(page.getByRole("alert")).toContainText("Topology unavailable");
  await expect(page.getByText("resource-01",{exact:true})).toHaveCount(0);
 });
- 
+
 test("public marketing and demo entry fit mobile and preserve keyboard controls",async({page})=>{
  await page.setViewportSize({width:390,height:844});await page.goto("/");
  await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();
