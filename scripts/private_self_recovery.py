@@ -290,7 +290,7 @@ class LocalDocker:
                 '{{json (index .Config.Labels "' + LABEL + 'project.working_dir")}}',
                 '{{json (index .Config.Labels "' + LABEL + 'project.config_files")}}',
                 "{{json .State.Status}}",
-                '{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}}',
+                '{{with index .State "Health"}}{{json .Status}}{{else}}""{{end}}',
                 "{{json .State.ExitCode}}",
             ]
         )
