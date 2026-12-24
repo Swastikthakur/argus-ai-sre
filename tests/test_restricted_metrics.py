@@ -124,6 +124,28 @@ class RestrictedMetricsTests(unittest.TestCase):
             production.ingest(self.tenant, good, authorization="Bearer " + rotated["token"])["duplicates"], 1
         )
 
+    def test_reader_ready_active_managed_token_and_workspace(self):
+        response = Response()
+        self.assertEqual(
+            infrastructure.reader_ready(response, self.auth, self.tenant),
+            {
+                "public": False,
+                "production": True,
+                "restricted_metrics_only": True,
+                "provider": "deterministic",
+                "managed_connector_active": True,
+            },
+        )
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        with self.assertRaises(HTTPException):
+            infrastructure.reader_ready(Response(), self.other_auth, self.tenant)
+        with patch.dict(os.environ, {"ARGUS_PROVIDER": "cloud"}):
+            with self.assertRaises(HTTPException):
+                infrastructure.reader_ready(Response(), self.auth, self.tenant)
+        infrastructure.rotate(self.connector["id"], Response(), self.tenant)
+        with self.assertRaises(HTTPException):
+            infrastructure.reader_ready(Response(), self.auth, self.tenant)
+
     def test_numeric_topology_bounds_and_isolation(self):
         now = db.now()
         self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
