@@ -6,6 +6,7 @@ async function enter(page:Page,role:"operator"|"viewer"){
  await page.goto("/console");
  await page.getByLabel("OIDC access token").fill("synthetic-token");
  await page.getByRole("button",{name:"Verify identity"}).click();
+ await page.getByRole("button",{name:"Infrastructure",exact:true}).click();
  await expect(page.getByRole("heading",{name:"Connect your company"})).toBeVisible();
 }
 test("operator confirms guidance, registers only local connector, then verifies recorded observations",async({page})=>{
