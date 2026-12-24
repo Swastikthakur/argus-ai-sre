@@ -3,6 +3,7 @@ import {useEffect,useState} from "react";
 import {ReactFlow,Background,Controls,MarkerType,Position,type Node,type Edge} from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import GraphMap from "../graph-map";
+import {ArgusLoading,Skeleton} from "../../components/brand";
 import {request} from "../api";
 
 type Evidence={source:string;kind:string;last_seen:number};
@@ -66,14 +67,14 @@ function WorkspaceTopology({token,workspace,operator}:{token:string;workspace:st
  const metricServices=(snapshot?.nodes??[]).filter(n=>n.evidence.some(e=>e.kind==="window")).length;
  const traceServices=(snapshot?.nodes??[]).filter(n=>n.trace_count>0).length;
  return <section>
-  <span className="product-kicker">OBSERVED TOPOLOGY · WORKSPACE SCOPED</span><h2>Infrastructure topology</h2>
+  <span className="product-kicker">Observed topology</span><h2>Infrastructure topology</h2>
   <p>Services appear automatically from approved telemetry. Solid links require matched OpenTelemetry parent spans; dashed links are operator declarations, not runtime evidence. Missing links are unknown, not evidence of isolation.</p>
-  <button className="secondary" disabled={loading} onClick={()=>setRefresh(v=>v+1)}>Refresh topology</button>
+  <button className="secondary" disabled={loading} onClick={()=>setRefresh(v=>v+1)}>Refresh topology</button>{loading&&snapshot&&<ArgusLoading inline label="Refreshing topology"/>}
   {snapshot&&<p className="enterprise-meta">Snapshot {format(snapshot.as_of)} · 24-hour evidence window · refreshes every 30 seconds while visible</p>}
   {loadError&&<div className="enterprise-alert" role="alert">{loadError}{snapshot?" · Showing the last successful snapshot.":""}</div>}
   {snapshot&&(snapshot.nodes_truncated||snapshot.traces_truncated)&&<div className="enterprise-alert">Evidence limit reached; the topology shows a partial view.</div>}
   {operator&&<details><summary>Import declared dependency map</summary><p>Use approved, non-identifying service aliases only. No credentials, hosts, customer records or code. Import changes only the ARGUS workspace map, never the monitored infrastructure.</p><form className="enterprise-form" onSubmit={importGraph}><label>Declared topology JSON<textarea rows={12} value={draft} onChange={e=>setDraft(e.target.value)}/></label><button>Save declared map</button>{importError&&<div role="alert">{importError}</div>}</form></details>}
-  {loading&&!snapshot?<p>Loading observed inventory…</p>:!nodes.length?<p>No services observed; connect approved infrastructure and send telemetry first.</p>:<>
+  {loading&&!snapshot?<Skeleton label="Loading observed inventory" kind="graph"/>:!nodes.length?<p>{loadError?"Topology unavailable. Retry the observations.":"No services observed; connect approved infrastructure and send telemetry first."}</p>:<>
    <div className="graph-command"><div className="graph external-graph"><ReactFlow nodes={nodes} edges={edges} colorMode="dark" fitView fitViewOptions={{padding:{top:"100px",bottom:"24px",left:"26px",right:"26px"}}} minZoom={.12} nodesConnectable={false} nodesDraggable={false} onNodeClick={(_,node)=>setSelected(node.id)}><Background color="#45617d" gap={24}/><GraphMap nodes={nodes} edges={edges}/><Controls showInteractive={false}/></ReactFlow></div>
    <aside className="graph-inspector"><span className="product-kicker">OBSERVED EVIDENCE</span>{chosen?<><h3>{chosen.service}</h3><p>Namespace: {chosen.namespace}</p><p>Last seen: {chosen.last_seen?format(chosen.last_seen):"Unknown; declared only"}</p><p>Returned spans: {chosen.trace_count}</p><p>Returned error spans: {chosen.error_count}</p><h4>Evidence sources in window</h4>{chosen.evidence.length?chosen.evidence.map(e=><p className="enterprise-meta" key={e.source+":"+e.kind}>{e.source} · {e.kind}<br/>{format(e.last_seen)}</p>):<p>No recent evidence returned.</p>}<h4>Observed links</h4>{(snapshot?.edges??[]).filter(e=>e.source===selected||e.target===selected).map(e=><p className="enterprise-meta" key={e.source+":"+e.target}>{e.source} → {e.target}<br/>{e.linked_spans} matched spans · {format(e.last_seen)}</p>)}<p>Missing links remain unknown.</p></>:<p>Select a service for its sources, timestamps and matched relationships. No spans means trace coverage is unknown.</p>}</aside></div>
    <div className="graph-legend"><span><i/>Observed parent-span relationship</span><span><i className="error-edge"/>Error observed in linked span</span><span><i className="declared-edge"/>Declared dependency (unverified)</span></div>
