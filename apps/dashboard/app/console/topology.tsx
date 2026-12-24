@@ -5,6 +5,7 @@ import "@xyflow/react/dist/style.css";
 import GraphMap from "../graph-map";
 import {ArgusLoading,Skeleton} from "../../components/brand";
 import {request} from "../api";
+import NumericTopology from "./restricted-topology-map";
 
 type Evidence={source:string;kind:string;last_seen:number};
 type Service={namespace:string;service:string;last_seen:number;evidence:Evidence[];trace_count:number;error_count:number;business_context?:{criticality:string|null;configured_kpis:number;provenance:string}};
@@ -83,44 +84,6 @@ function WorkspaceTopology({token,workspace,operator}:{token:string;workspace:st
    <h3>Evidence-guided next steps</h3>
    <p>{metricServices} services have recent window metrics; review suitable request/error and freshness monitors against their actual metric coverage and expected connector interval. No policies are created automatically.</p>
    <p>{traceServices} services have sampled trace evidence. For missing dependencies, review existing approved trace coverage before proposing more collection.</p>
-  </>}
- </section>
-}
-
-type NumericNode={namespace:string;service:string;last_seen:number;resource_type:string|null;evidence:Evidence[]};
-type NumericSnapshot={as_of:number;since:number;nodes:NumericNode[];dependencies:"unknown";provenance:"restricted-numeric-observations"};
-function NumericTopology({token,workspace}:{token:string;workspace:string}){
- const [snapshot,setSnapshot]=useState<NumericSnapshot|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0);
- useEffect(()=>{
-  let cancelled=false,busy=false;
-  async function load(){
-   if(busy)return;
-   busy=true;setLoading(true);
-   try{
-    const next=await request<NumericSnapshot>("/v1/monitor/topology/observed",token,undefined,workspace);
-    if(next.provenance!=="restricted-numeric-observations"||next.dependencies!=="unknown")throw new Error("Unexpected evidence profile");
-    if(!cancelled){setSnapshot(next);setError("")}
-   }catch{
-    if(!cancelled){setSnapshot(null);setError("Topology unavailable. Refresh to retrieve authorized observations.")}
-   }finally{busy=false;if(!cancelled)setLoading(false)}
-  }
-  void load();
-  const timer=setInterval(()=>{if(!document.hidden)void load()},30000);
-  return()=>{cancelled=true;clearInterval(timer)}
- },[token,workspace,refresh]);
- const nodes:Node[]=(snapshot?.nodes??[]).map((n,i)=>({
-  id:key(n),position:{x:(i%3)*270,y:Math.floor(i/3)*145},sourcePosition:Position.Right,targetPosition:Position.Left,className:"service-node",
-  data:{label:<div><small>CloudWatch · {n.resource_type??"Resource type unknown"}</small><strong>{n.service}</strong><span>{n.evidence.map(e=>e.kind).join(" · ")} observation</span><span>Health unknown</span></div>}
- }));
- return <section>
-  <span className="product-kicker">Restricted numeric evidence · Read-only</span><h2>Infrastructure topology</h2>
-  <p>Anonymous resources appear automatically when approved inventory or request-window observations arrive. Dependencies are unknown; numeric metrics cannot establish service relationships. Observations do not establish current health.</p>
-  <button className="secondary" disabled={loading} onClick={()=>setRefresh(v=>v+1)}>Refresh topology</button>
-  {error&&<div className="enterprise-alert" role="alert">{error}</div>}
-  {snapshot&&<p className="enterprise-meta">Snapshot {format(snapshot.as_of)} · observations since {format(snapshot.since)} · refreshes every 30 seconds while visible</p>}
-  {loading&&!snapshot?<Skeleton label="Loading numeric topology" kind="graph"/>:!nodes.length?<p>{error?"No current snapshot.":"No authorized observations in the current evidence window."}</p>:<>
-   <div className="graph-command"><div className="graph external-graph"><ReactFlow key={nodes.map(n=>n.id).join(",")} nodes={nodes} edges={[]} colorMode="dark" fitView minZoom={.12} nodesConnectable={false} nodesDraggable={false}><Background color="#454545" gap={24}/><GraphMap nodes={nodes} edges={[]}/><Controls showInteractive={false}/></ReactFlow></div></div>
-   <div className="enterprise-list">{snapshot?.nodes.map(n=><article key={key(n)}><strong>{n.service}</strong><p>{n.resource_type??"Resource type unknown"} · Last recorded: {format(n.last_seen)}</p>{n.evidence.map(e=><p className="enterprise-meta" key={e.kind}>{e.source} · {e.kind} · {format(e.last_seen)}</p>)}</article>)}</div>
   </>}
  </section>
 }

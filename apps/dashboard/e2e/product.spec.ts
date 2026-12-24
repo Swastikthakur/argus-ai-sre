@@ -159,6 +159,32 @@ test("restricted numeric topology is automatically populated, read-only and clea
  await expect(page.getByText("resource-01",{exact:true})).toHaveCount(0);
 });
 
+test("restricted topology shows only approved configured relationships and inspected observations",async({page})=>{
+ const now=Math.floor(Date.now()/1000);
+ let approved=true;
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production",restricted_metrics_only:true}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-viewer",can_create_organization:false,organizations:[{id:"org",name:"Fixture",role:"viewer",workspaces:[{id:"ws",name:"Fixture",environment:"production",role:"viewer"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ const observed={namespace:"metrics-pilot",service:"resource-01",resource_type:"ecs",last_seen:now-120,evidence:[{source:"cloudwatch",kind:"inventory",last_seen:now-120}]};
+ await page.route("**/backend/v1/monitor/topology/observed",r=>r.fulfill({json:{provenance:"restricted-numeric-observations",as_of:now,since:now-86400,dependencies:approved?"owner-supplied":"unknown",manifest_status:approved?"approved":"unavailable",nodes:approved?[{...observed,configured_resource_type:"ecs",configuration_approved_at:now-60},{namespace:"metrics-pilot",service:"resource-02",resource_type:null,last_seen:null,configured_resource_type:"rds",configuration_approved_at:now-60,evidence:[]}]:[observed],edges:approved?[{source:"metrics-pilot/resource-01",target:"metrics-pilot/resource-02",relation:"stores",provenance:"owner-verified-configuration",approved_at:now-60,expires_at:now+3600}]:[]}}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.locator(".react-flow__node")).toHaveCount(2);
+ await expect(page.locator(".react-flow__edge")).toHaveCount(1);
+ await page.getByLabel("Inspect resource").selectOption("metrics-pilot/resource-02");
+ const inspector=page.getByRole("complementary",{name:"Resource evidence inspector"});
+ await expect(inspector.getByText("Configured · not observed",{exact:true})).toBeVisible();
+ await expect(inspector.getByText("Never observed",{exact:true})).toBeVisible();
+ await expect(inspector.getByText("Owner-verified configuration",{exact:false})).toBeVisible();
+ await page.setViewportSize({width:390,height:844});
+ await expectNoHorizontalOverflow(page);
+ approved=false;await page.getByRole("button",{name:"Refresh topology"}).click();
+ await expect(page.locator(".react-flow__edge")).toHaveCount(0);
+ await expect(page.locator(".react-flow__node")).toHaveCount(1);
+ await expect(page.getByText(/Architecture evidence unavailable or expired/)).toBeVisible();
+});
+
 test("public marketing and demo entry fit mobile and preserve keyboard controls",async({page})=>{
  await page.setViewportSize({width:390,height:844});await page.goto("/");
  await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();

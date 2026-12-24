@@ -293,3 +293,23 @@ def test_approval_inconsistent_rejected(field, value):
     approval[field] = value
     with pytest.raises(ValueError):
         ApprovalManifest.model_validate(approval)
+
+
+def test_owner_architecture_manifest_exact_scope_offline():
+    from argus.restricted_dependency_manifest import Manifest, verify_against_approved_config
+    from uuid import uuid4
+
+    config = OAMConfig.model_validate(config_data())
+    approval = approval_for(config)
+    fixture = Manifest.model_validate({
+        "version": 1, "workspace_id": str(uuid4()), "approved_config_sha256": canonical_digest(config),
+        "approved_at": 1798110000, "expires_at": 1798113600,
+        "resources": [{"alias": r.alias, "resource_type": r.kind} for r in config.metrics.resources],
+        "edges": [{"source": "resource-01", "target": "resource-18", "relation": "publishes",
+                   "provenance": "owner-declared"}],
+    })
+    assert verify_against_approved_config(fixture, config, approval) == fixture
+    assert "synthetic-" not in fixture.model_dump_json()
+    mismatch = fixture.model_copy(update={"resources": fixture.resources[:-1], "edges": []})
+    with pytest.raises(ValueError, match="independent approved metric scope"):
+        verify_against_approved_config(mismatch, config, approval)
