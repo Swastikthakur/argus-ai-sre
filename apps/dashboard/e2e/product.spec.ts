@@ -190,7 +190,7 @@ test("operator explicitly confirms monitoring recovery, handles rejection, and r
  const button=page.getByRole("button",{name:"Confirm monitoring recovery"});
  await expect(button).toBeVisible();await expect(page.getByText(/not independent application health verification/)).toBeVisible();
  page.once("dialog",d=>d.dismiss());await button.click();expect(calls).toHaveLength(0);
- page.once("dialog",d=>d.accept());await button.click();await expect(page.getByRole("alert")).toContainText("Monitoring recovery no longer eligible");expect(calls).toEqual([{confirmed:true}]);
+ page.once("dialog",d=>d.accept());await button.click();await expect(page.getByRole("alert").filter({hasText:"Monitoring recovery no longer eligible"})).toBeVisible();expect(calls).toEqual([{confirmed:true}]);
  reject=false;
  page.once("dialog",d=>d.accept());await button.click();await expect(button).toBeDisabled();await expect.poll(()=>calls.length).toBe(2);release();await expect(page.getByRole("heading",{name:"resolved",exact:true})).toBeVisible();
  await expect(page.locator(".enterprise-list").getByText("resolved",{exact:true})).toBeVisible();await expect(button).toHaveCount(0);expect(calls).toEqual([{confirmed:true},{confirmed:true}]);
