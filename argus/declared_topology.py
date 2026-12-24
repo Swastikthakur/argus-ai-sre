@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import func, select, tuple_
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from argus import db, restricted_metrics
+from argus import business_context, db, restricted_metrics
 from argus.declared_topology_models import DeclaredTopology
 from argus.production import NAME, ensure_configured
 from argus.safety import actor, operator
@@ -206,10 +206,12 @@ def observed(tenant=Depends(actor)):
             edge["last_seen"] = max(edge["last_seen"], row.observed)
             edge["linked_spans"] += 1
             edge["error_links"] += int(error_span(parent) or error_span(row))
+        context = business_context.annotate_topology(session, tenant, nodes)
         return {
             "as_of": now,
             "since": since,
             "nodes": list(nodes.values()),
+            "business_context": context,
             "edges": list(edges.values()),
             "trace_count": len(traces[:TRACE_LIMIT]),
             "unmatched_parents": unmatched,

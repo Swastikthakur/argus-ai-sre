@@ -144,6 +144,7 @@ def assert_clean():
     from argus.enterprise_models import Organization, OrganizationWorkspace, OrganizationMember, OrganizationInvitation
     from argus.remediation_models import StagingAction, StagingTarget
     from argus.recovery_models import RecoveryReviewPolicy, RecoveryTrial
+    from argus.business_context_models import BusinessContext
 
     disallowed = (
         db.Fault,
@@ -170,6 +171,7 @@ def assert_clean():
         StagingTarget,
         RecoveryTrial,
         RecoveryReviewPolicy,
+        BusinessContext,
     )
     with db.Session() as s:
         orgs = list(s.scalars(select(Organization).limit(2)))
