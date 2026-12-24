@@ -6,6 +6,8 @@ connector sends bounded, redacted observations; the public sandbox cannot use it
 
 from __future__ import annotations
 import hashlib
+import json
+import math
 import os
 import re
 import statistics
@@ -13,7 +15,7 @@ from typing import Literal
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select, func
+from sqlalchemy import select, func, case
 from sqlalchemy.exc import IntegrityError
 
 from argus import db
@@ -27,9 +29,21 @@ REDACT = [
     re.compile(r"\b(?:gsk_|gh[pousr]_|sk-)[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\b"),
     re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I),
+    re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    re.compile(
+        r"(?i)\b(?:aws[_ -]?(?:secret[_ -]?access[_ -]?key|access[_ -]?key[_ -]?id|session[_ -]?token)|session[_ -]?id|client[_ -]?secret|phone[_ -]?number|ssn|card[_ -]?number|personal[_ -]?id)\s*[:=]\s*[^\s,;&]+"
+    ),
+    re.compile(r"(?i)([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"),
+    re.compile(r"(?i)[?&](?:session|token|access_token|api_key|password)=[^\s&#]+"),
 ]
 SENSITIVE_KEYS = {
     "authorization",
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "session_id",
+    "database_url",
+    "connection_string",
     "password",
     "secret",
     "apikey",
@@ -56,12 +70,19 @@ SENSITIVE_KEYS = {
 SENSITIVE_NORMALIZED = {re.sub(r"[^a-z0-9]", "", key) for key in SENSITIVE_KEYS}
 
 
+def redact_text(value):
+    value = value[:2000]
+    for pattern in REDACT:
+        value = pattern.sub("[REDACTED]", value)
+    return value
+
+
 def redact(value, depth=0):
     if depth > 5:
         return "[TRUNCATED]"
     if isinstance(value, dict):
         return {
-            str(k)[:80]: (
+            redact_text(str(k))[:80]: (
                 "[REDACTED]"
                 if re.sub(r"[^a-z0-9]", "", str(k).lower()) in SENSITIVE_NORMALIZED
                 else redact(v, depth + 1)
@@ -71,10 +92,9 @@ def redact(value, depth=0):
     if isinstance(value, list):
         return [redact(v, depth + 1) for v in value[:40]]
     if isinstance(value, str):
-        value = value[:2000]
-        for pattern in REDACT:
-            value = pattern.sub("[REDACTED]", value)
-        return value
+        return redact_text(value)
+    if isinstance(value, float) and not math.isfinite(value):
+        return "[INVALID_NUMBER]"
     return value if value is None or isinstance(value, (int, float, bool)) else "[UNSUPPORTED]"
 
 
@@ -107,8 +127,19 @@ class Signal(Identity):
     observed: float
     payload: dict = Field(default_factory=dict)
 
+    @field_validator("observed", mode="before")
+    @classmethod
+    def finite_timestamp(cls, value):
+        if type(value) not in (int, float) or not -1e20 <= value <= 1e20 or not math.isfinite(value):
+            raise ValueError("Observation timestamp must be a finite numeric value")
+        return value
+
     @model_validator(mode="after")
     def validate_window(self):
+        if self.source == "alertmanager" and self.kind == "alert" and "alert_instance" in self.payload:
+            key = self.payload["alert_instance"]
+            if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key):
+                raise ValueError("Alert instance must be an opaque SHA-256 identity")
         if self.source == "cloudwatch" and not validate_cloudwatch(self.kind, self.payload, NAME):
             raise ValueError("Invalid CloudWatch observation")
         if self.source in ("ecs", "bitbucket") and (
@@ -124,9 +155,11 @@ class Signal(Identity):
             total = self.payload.get("total")
             errors = self.payload.get("errors")
             if (
-                not isinstance(total, (int, float))
-                or not isinstance(errors, (int, float))
+                type(total) not in (int, float)
+                or type(errors) not in (int, float)
                 or not 0 <= errors <= total <= 1e15
+                or not math.isfinite(total)
+                or not math.isfinite(errors)
             ):
                 raise ValueError("Invalid request counters")
         if self.observed > db.now() + 300 or self.observed < db.now() - 86400 * 7:
@@ -174,8 +207,151 @@ def fingerprint(namespace, service, condition):
     return hashlib.sha256(f"{namespace}/{service}/{condition}".encode()).hexdigest()
 
 
-def fire(s, tenant, namespace, service, condition, payload, severity="P1"):
-    fp = fingerprint(namespace, service, condition)
+# Conflicting same-time observations fail closed: firing > insufficient-data >
+# resolved. A distinct, strictly newer resolved event is required to clear.
+ALERT_STATE_PRIORITY = {"resolved": 0, "insufficient_data": 1, "firing": 2}
+
+
+def alertmanager_instance_key(source_fingerprint, labels):
+    """Hash a stable provider instance identity; never export its original labels."""
+    if isinstance(source_fingerprint, str) and 0 < len(source_fingerprint) <= 128:
+        material = ["fingerprint", source_fingerprint]
+    elif (
+        isinstance(labels, dict)
+        and labels
+        and all(isinstance(k, str) and isinstance(v, str) for k, v in labels.items())
+    ):
+        material = ["labels", labels]
+    else:
+        raise ValueError("Alert instance identity unavailable")
+    return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def accept_alert_state(s, tenant, row, condition, fp, instance_key, scoped_identity):
+    """A durable event-time watermark; preserve late rows as evidence only."""
+    status = row.payload.get("status")
+    if not isinstance(status, str) or status not in ALERT_STATE_PRIORITY:
+        return False
+    cursor = s.get(db.ExternalAlertCursor, (tenant, fp), with_for_update=True)
+    if cursor is None:
+        # Upgrades can have an existing alert and raw signal history but no
+        # watermark. Initialize from the newest retained valid prior observation.
+        name = condition.split(":", 1)[1]
+        old_state = db.ExternalSignal.payload["status"].as_string()
+        old_name = func.substr(func.coalesce(db.ExternalSignal.payload["alertname"].as_string(), "alert"), 1, 60)
+        prior = s.scalar(
+            select(db.ExternalSignal)
+            .where(
+                db.ExternalSignal.tenant == tenant,
+                db.ExternalSignal.namespace == row.namespace,
+                db.ExternalSignal.service == row.service,
+                db.ExternalSignal.source == row.source,
+                db.ExternalSignal.kind == "alert",
+                db.ExternalSignal.id != row.id,
+                old_name == name,
+                (db.ExternalSignal.payload["alert_instance"].as_string() == instance_key)
+                if instance_key
+                else db.ExternalSignal.payload["alert_instance"].as_string().is_(None),
+                old_state.in_(tuple(ALERT_STATE_PRIORITY)),
+                db.ExternalSignal.observed >= db.now() - 86400 * 7,
+                db.ExternalSignal.observed <= db.now() + 300,
+            )
+            .order_by(db.ExternalSignal.observed.desc(), case(ALERT_STATE_PRIORITY, value=old_state).desc())
+            .limit(1)
+        )
+        if prior is None:
+            s.add(
+                db.ExternalAlertCursor(
+                    tenant=tenant, fingerprint=fp, observed=row.observed, status=status, instance_scoped=scoped_identity
+                )
+            )
+            return True
+        cursor = db.ExternalAlertCursor(
+            tenant=tenant,
+            fingerprint=fp,
+            observed=prior.observed,
+            status=prior.payload["status"],
+            instance_scoped=scoped_identity,
+        )
+        s.add(cursor)
+    old = (cursor.observed, ALERT_STATE_PRIORITY[cursor.status])
+    new = (row.observed, ALERT_STATE_PRIORITY[status])
+    if new <= old:
+        return False
+    cursor.observed = row.observed
+    cursor.status = status
+    cursor.instance_scoped = scoped_identity
+    return True
+
+
+def close_external_incident(tenant, incident_id):
+    """Record explicit operator confirmation after all monitored conditions clear.
+
+    No remediation execution or automatic claim of application verification is
+    made. The workspace lock serializes closure and ingested or swept alert state.
+    """
+    ensure_configured()
+    if restricted_metrics.enabled():
+        raise HTTPException(403, "Incident closure disabled in restricted metrics mode")
+    with db.Session() as s:
+        workspace = s.get(db.Workspace, tenant, with_for_update=True)
+        if workspace is None or workspace.emergency:
+            raise HTTPException(409, "Workspace unavailable or emergency stop active")
+        incident = s.scalar(
+            select(db.Incident).where(db.Incident.tenant == tenant, db.Incident.id == incident_id).with_for_update()
+        )
+        if incident is None or incident.source != "external":
+            raise HTTPException(404, "External incident not found")
+        if incident.status == "resolved" and incident.recovered is not None:
+            return {"status": "resolved", "incident_id": incident.id, "confirmed_at": incident.recovered}
+        if incident.status != "monitor_recovered":
+            raise HTTPException(409, "All alert conditions must clear before operator confirmation")
+        alerts = list(
+            s.scalars(
+                select(db.ExternalAlert)
+                .where(db.ExternalAlert.tenant == tenant, db.ExternalAlert.incident_id == incident_id)
+                .with_for_update()
+            )
+        )
+        if not alerts or any(alert.status != "resolved" for alert in alerts):
+            raise HTTPException(409, "Current resolved alert evidence required")
+        internal_conditions = {
+            fingerprint(incident.namespace, incident.service, condition)
+            for condition in ("slo_error_budget_burn", "error_rate_anomaly", "missing_telemetry")
+        }
+        for alert in alerts:
+            if alert.fingerprint in internal_conditions:
+                continue
+            cursor = s.get(db.ExternalAlertCursor, (tenant, alert.fingerprint))
+            if cursor is None or not cursor.instance_scoped or cursor.status != "resolved":
+                raise HTTPException(409, "Legacy or unscoped alert requires explicit reconciliation before closure")
+        if s.scalar(
+            select(db.Investigation.id)
+            .where(
+                db.Investigation.tenant == tenant,
+                db.Investigation.incident_id == incident_id,
+                db.Investigation.ended.is_(None),
+                db.Investigation.lease_until > db.now(),
+            )
+            .limit(1)
+        ):
+            raise HTTPException(409, "Investigation still active; retry after it completes")
+        incident.status = "resolved"
+        incident.recovered = db.now()
+        incident.timeline = list(incident.timeline) + [
+            {
+                "stage": "operator_confirmed_monitor_recovery",
+                "at": incident.recovered,
+                "detail": "Operator confirmed closure after monitored alerts cleared. No remediation or independent application verification was executed.",
+            }
+        ]
+        db.record_audit(s, tenant, "external.operator_confirmed_recovery", incident=incident_id)
+        s.commit()
+        return {"status": "resolved", "incident_id": incident.id, "confirmed_at": incident.recovered}
+
+
+def fire(s, tenant, namespace, service, condition, payload, severity="P1", alert_fingerprint=None):
+    fp = alert_fingerprint or fingerprint(namespace, service, condition)
     previous = s.scalar(
         select(db.ExternalAlert)
         .where(db.ExternalAlert.tenant == tenant, db.ExternalAlert.fingerprint == fp)
@@ -191,12 +367,17 @@ def fire(s, tenant, namespace, service, condition, payload, severity="P1"):
             db.Incident.source == "external",
             db.Incident.namespace == namespace,
             db.Incident.service == service,
-            db.Incident.status.in_(["open", "investigating", "uncertain"]),
+            db.Incident.status.in_(["open", "investigating", "uncertain", "monitor_recovered"]),
         )
         .order_by(db.Incident.detected.desc())
         .limit(1)
     )
     if incident:
+        if incident.status == "monitor_recovered":
+            # The operator has not confirmed closure yet. A newer firing
+            # observation reopens the same incident instead of orphaning its alerts.
+            incident.status = "open"
+            incident.timeline = list(incident.timeline) + [{"stage": "monitor_reopened", "at": db.now()}]
         incident.evidence = (list(incident.evidence) + [payload])[-100:]
         incident.timeline = list(incident.timeline) + [
             {"stage": "correlated_alert", "at": db.now(), "detail": condition}
@@ -207,7 +388,7 @@ def fire(s, tenant, namespace, service, condition, payload, severity="P1"):
             namespace=namespace,
             service=service,
             source="external",
-            title=f"{namespace}/{service}: {condition}",
+            title=f"{namespace}/{service}: {condition}"[:180],
             severity=severity,
             status="open",
             affected=[service],
@@ -227,12 +408,12 @@ def fire(s, tenant, namespace, service, condition, payload, severity="P1"):
     return incident.id
 
 
-def resolve_alert(s, tenant, namespace, service, condition):
+def resolve_alert(s, tenant, namespace, service, condition, alert_fingerprint=None):
     alert = s.scalar(
         select(db.ExternalAlert).where(
             db.ExternalAlert.tenant == tenant,
-            db.ExternalAlert.fingerprint == fingerprint(namespace, service, condition),
-            db.ExternalAlert.status == "firing",
+            db.ExternalAlert.fingerprint == (alert_fingerprint or fingerprint(namespace, service, condition)),
+            db.ExternalAlert.status != "resolved",
         )
     )
     if not alert:
@@ -241,7 +422,7 @@ def resolve_alert(s, tenant, namespace, service, condition):
     s.flush()
     other = s.scalar(
         select(db.ExternalAlert).where(
-            db.ExternalAlert.incident_id == alert.incident_id, db.ExternalAlert.status == "firing"
+            db.ExternalAlert.incident_id == alert.incident_id, db.ExternalAlert.status != "resolved"
         )
     )
     if not other:
@@ -256,6 +437,31 @@ def resolve_alert(s, tenant, namespace, service, condition):
                 }
             ]
             db.record_audit(s, tenant, "external.monitor_recovered", incident=incident.id)
+
+
+def mark_alert_unknown(s, tenant, fp):
+    """Do not assert healthy or create a new outage from insufficient data."""
+    alert = s.scalar(
+        select(db.ExternalAlert)
+        .where(db.ExternalAlert.tenant == tenant, db.ExternalAlert.fingerprint == fp)
+        .with_for_update()
+    )
+    if alert is None:
+        return
+    incident = s.get(db.Incident, alert.incident_id)
+    if incident.status == "resolved":  # A completed operator decision is historical.
+        return
+    alert.status = "insufficient_data"
+    if incident.status == "monitor_recovered":
+        incident.status = "uncertain"
+        incident.timeline = list(incident.timeline) + [
+            {
+                "stage": "monitor_recovery_uncertain",
+                "at": db.now(),
+                "detail": "A newer or conflicting observation is insufficient to verify recovery.",
+            }
+        ]
+        db.record_audit(s, tenant, "external.monitor_recovery_uncertain", incident=incident.id)
 
 
 def evaluate_policy(s, policy):
@@ -430,6 +636,17 @@ def ingest(tenant, batch: Batch, authorization=None):
                     service.metadata_json = payload
             if observation.kind == "alert" and observation.source in ("alertmanager", "cloudwatch"):
                 condition = observation.source + ":" + str(payload.get("alertname", "alert"))[:60]
+                instance_key = payload.get("alert_instance") if observation.source == "alertmanager" else None
+                scoped_identity = observation.source == "cloudwatch" or bool(instance_key)
+                # Preserve legacy aggregate alert identities; never automatically
+                # clear them from a single unscoped resolution or a new instance.
+                fp = fingerprint(
+                    observation.namespace,
+                    observation.service,
+                    condition + ":" + instance_key if instance_key else condition,
+                )
+                if not accept_alert_state(s, tenant, row, condition, fp, instance_key, scoped_identity):
+                    continue
                 policy = s.scalar(
                     select(db.SLOPolicy).where(
                         db.SLOPolicy.tenant == tenant,
@@ -452,10 +669,15 @@ def ingest(tenant, batch: Batch, authorization=None):
                                 if isinstance(payload.get("alertname"), str)
                                 else "alert",
                             },
+                            alert_fingerprint=fp,
                         )
                     )
-                elif payload.get("status") == "resolved":
-                    resolve_alert(s, tenant, observation.namespace, observation.service, condition)
+                elif payload.get("status") == "resolved" and scoped_identity:
+                    resolve_alert(
+                        s, tenant, observation.namespace, observation.service, condition, alert_fingerprint=fp
+                    )
+                elif payload.get("status") == "insufficient_data":
+                    mark_alert_unknown(s, tenant, fp)
         for namespace, name in touched:
             policy = s.scalar(
                 select(db.SLOPolicy).where(
@@ -663,9 +885,8 @@ def alertmanager_signals(body: dict):
             status = alert.get("status", body.get("status", "firing"))
             stamp = alert.get("endsAt") if status == "resolved" else alert.get("startsAt")
             observed = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() if stamp else db.now()
-            ext = hashlib.sha256(
-                str(alert.get("fingerprint", labels)).encode() + f":{status}:{stamp}".encode()
-            ).hexdigest()
+            instance_key = alertmanager_instance_key(alert.get("fingerprint"), labels)
+            ext = hashlib.sha256(f"{instance_key}:{status}:{stamp}".encode()).hexdigest()
             rows.append(
                 Signal(
                     namespace=namespace,
@@ -676,6 +897,7 @@ def alertmanager_signals(body: dict):
                     observed=observed,
                     payload={
                         "alertname": labels.get("alertname", "Alert"),
+                        "alert_instance": instance_key,
                         "status": status,
                         "severity": labels.get("severity", "unknown"),
                         "summary": redact(alert.get("annotations", {}).get("summary", "")),

@@ -9,8 +9,9 @@ import json
 from collections import defaultdict, deque
 from fastapi import FastAPI, Depends, HTTPException, Request, Header
 from fastapi.responses import StreamingResponse, JSONResponse, PlainTextResponse
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy.exc import OperationalError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import select, func
 from argus import db
 from argus.safety import (
@@ -50,6 +51,7 @@ from argus.declared_topology import router as topology_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
 from argus.security_controls import router as security_router, distributed_allow
+from argus.request_limits import RequestBodyLimit
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
 
 
@@ -75,6 +77,7 @@ for router in (
     topology_router,
 ):
     app.include_router(router)
+app.add_middleware(RequestBodyLimit)
 registry = CollectorRegistry()
 api_requests = Counter(
     "argus_api_requests_total", "Control plane requests", ["method", "route", "status"], registry=registry
@@ -92,9 +95,6 @@ async def rate_limit(request: Request, call_next):
     if restricted_metrics.enabled() and not restricted_metrics.allow_route(request.method, request.url.path):
         return JSONResponse({"detail": "Mutation disabled in restricted metrics profile"}, status_code=403)
     ip = request.client.host if request.client else "unknown"
-    content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > 1_200_000:
-        return JSONResponse({"detail": "Request body exceeds the configured limit"}, status_code=413)
     if request.url.path not in ("/health", "/ready", "/metrics"):
         if os.getenv("ARGUS_PRODUCTION") == "1":
             try:
@@ -138,6 +138,13 @@ def control_metrics():
     return PlainTextResponse(generate_latest(registry).decode(), media_type=CONTENT_TYPE_LATEST)
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, exc: RequestValidationError):
+    # Do not echo untrusted input (including NaN/Infinity, credentials, or
+    # raw customer payloads) through the default JSON validation response.
+    return JSONResponse({"detail": "Invalid request data", "errors": len(exc.errors())}, status_code=422)
+
+
 @app.exception_handler(OperationalError)
 async def unavailable_database(request: Request, exc: OperationalError):
     return JSONResponse({"detail": "Database temporarily unavailable; retry safely"}, status_code=503)
@@ -156,6 +163,10 @@ class FaultInput(BaseModel):
 
 class Decision(BaseModel):
     action: str
+
+
+class ExternalClosure(BaseModel):
+    confirmed: StrictBool
 
 
 class Search(BaseModel):
@@ -366,6 +377,15 @@ async def approve(id: str, body: Decision, tenant=Depends(approver)):
 @app.post("/v1/incidents/{id}/verify")
 async def reverify(id: str, tenant=Depends(operator)):
     return await verify_recovery(tenant, id)
+
+
+@app.post("/v1/incidents/{id}/close")
+def close_external(id: str, body: ExternalClosure, tenant=Depends(operator)):
+    if body.confirmed is not True:
+        raise HTTPException(422, "Explicit operator confirmation required")
+    from argus.production import close_external_incident
+
+    return close_external_incident(tenant, id)
 
 
 @app.post("/v1/incidents/{id}/memory/review")

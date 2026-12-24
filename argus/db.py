@@ -435,4 +435,15 @@ class ExternalAlert(Base):
     escalated: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class ExternalAlertCursor(Base):
+    """Durable generic-monitoring state watermark, independent of raw signal retention."""
+
+    __tablename__ = "external_alert_cursors"
+    tenant: Mapped[str] = mapped_column(ForeignKey("workspaces.id"), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(160), primary_key=True)
+    observed: Mapped[float] = mapped_column(Float)
+    status: Mapped[str] = mapped_column(String(20))
+    instance_scoped: Mapped[bool] = mapped_column(Boolean)
+
+
 configure()
