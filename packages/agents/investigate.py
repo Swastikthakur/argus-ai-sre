@@ -129,7 +129,7 @@ def deterministic_hypotheses(evidence):
         code = (origin or failed)[0]["code"]
         candidates.append(
             (
-                len(origin) * 10 + len(failed),
+                (bool(origin), len(origin), len(failed)),
                 {
                     "service": service,
                     "cause": code,
@@ -304,16 +304,44 @@ def provider_hypotheses(state, baseline):
 def rank(state):
     baseline = deterministic_hypotheses(state["evidence"])
     hypotheses, usage = provider_hypotheses(state, baseline)
-    root = hypotheses[0]["service"] if hypotheses and hypotheses[0]["confidence"] != "downstream symptom only" else ""
-    return checkpoint(state, "hypotheses", hypotheses=hypotheses, root_cause=root, usage=usage)
+    # These originating-error markers are instrumented by the isolated demo,
+    # not generic external telemetry. A model/rank cannot break an origin tie.
+    origins = {row["service"] for row in state["evidence"] if row["origin_error"]}
+    root = next(iter(origins)) if len(origins) == 1 and origins <= set(SERVICES) else ""
+    if root and (not hypotheses or hypotheses[0]["service"] != root):
+        hypotheses = baseline
+    if not root:
+        hypotheses = [{**h, "confidence": "insufficient evidence"} for h in hypotheses]
+    assessment = {
+        "status": "observed_origin" if root else "insufficient_evidence",
+        "service": root or None,
+        "reason": (
+            "The synthetic trace records one originating service; controlled recovery still requires approval."
+            if root else "No unique instrumented originating service; no demo remediation proposed."
+        ),
+        "evidence_ids": [r["id"] for r in state["evidence"] if r["origin_error"]][:15],
+    }
+    return checkpoint(
+        state, "hypotheses", hypotheses=hypotheses, root_cause=root,
+        usage={**usage, "causal_assessment": assessment},
+    )
 
 
 def verify(state):
     evidence = {e["id"]: e for e in state["evidence"]}
     for h in state["hypotheses"]:
         if not set(h["supporting_evidence"]) <= set(evidence):
-            return checkpoint(state, "uncertain", root_cause="")
-    return checkpoint(state, "verified_evidence")
+            break
+    else:
+        return checkpoint(state, "verified_evidence")
+    return checkpoint(
+        state, "uncertain", root_cause="", hypotheses=[],
+        usage={**state["usage"], "causal_assessment": {
+            "status": "insufficient_evidence", "service": None,
+            "reason": "A supporting citation could not be verified; no demo remediation proposed.",
+            "evidence_ids": [],
+        }},
+    )
 
 
 def graph():
@@ -376,7 +404,13 @@ def investigate(tenant, incident_id):
             record.stage = "failed"
             record.ended = db.now()
             incident.status = "uncertain"
-            incident.usage = {"provider": "unknown", "tokens": 0, "error": type(exc).__name__}
+            incident.root_cause = None
+            incident.usage = {"provider": "unknown", "tokens": 0, "error": type(exc).__name__,
+                              "causal_assessment": {
+                                  "status": "insufficient_evidence", "service": None,
+                                  "reason": "Investigation did not complete; no demo remediation proposed.",
+                                  "evidence_ids": [],
+                              }}
             db.record_audit(s, tenant, "investigation.failed", incident=incident_id, error=type(exc).__name__)
             s.commit()
             return incident

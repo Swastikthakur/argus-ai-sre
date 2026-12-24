@@ -18,6 +18,7 @@ test("real observed incident, investigation and approved recovery",async({page},
  await page.getByRole("button",{name:"Inspect detected incident"}).click();
  await page.getByRole("button",{name:"Investigate",exact:true}).click();
  await expect(page.getByText("payments · elevated error rate")).toBeVisible({timeout:45000});
+ await expect(page.getByRole("heading",{name:"Observed demo origin: payments"})).toBeVisible();
  await page.screenshot({path:testInfo.outputPath("02-investigation.png"),fullPage:true});
  await page.getByRole("button",{name:"Review remediation"}).click();
  await page.screenshot({path:testInfo.outputPath("03-approval.png"),fullPage:true});
