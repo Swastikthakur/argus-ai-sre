@@ -38,16 +38,34 @@ function Trend({name,samples}:{name:string;samples:Sample[]}){
  </svg><div className={styles.chartCaption}><span>{values.length} samples · {samples.length-values.length} missing</span><span>{number(min,unit)} – {number(max,unit)}</span></div>
  <details><summary>Recorded values</summary><div className={styles.table}>{samples.slice().reverse().map(p=><div key={p.at}><span>{timestamp(p.at)}</span><strong>{p.value===null?"Unknown":number(p.value,unit)}</strong></div>)}</div></details></article>
 }
+function Composition({groups,total}:{groups:[string,Resource[]][];total:number}){
+ if(!total)return null;
+ const palette=["#ff73c1","#ad8cff","#75c9ff","#74e0c1","#f9c97a","#c4b4c8"];
+ let offset=0;
+ return <div className={styles.composition}><div><h3>Resource composition</h3><p>Distribution of actual recorded resources, not usage or health.</p><svg viewBox="0 0 130 130" role="img" aria-label={"Recorded resource composition: "+groups.map(([type,rows])=>(names[type]??type)+" "+rows.length).join(", ")} className={styles.donut}><circle cx="65" cy="65" r="49" fill="none" stroke="#392b36" strokeWidth="15"/>{groups.map(([type,rows],i)=>{const portion=100*rows.length/total,start=offset;offset+=portion;return <circle key={type} cx="65" cy="65" r="49" pathLength="100" fill="none" stroke={palette[i%palette.length]} strokeWidth="15" strokeDasharray={portion+" "+(100-portion)} strokeDashoffset={-start} transform="rotate(-90 65 65)"><title>{names[type]??type}: {rows.length} of {total}</title></circle>})}<text x="65" y="62" textAnchor="middle" fill="#f5edf3" fontSize="24" fontWeight="650">{total}</text><text x="65" y="77" textAnchor="middle" fill="#c4b8c0" fontSize="8">RECORDED</text></svg></div><div className={styles.legend}>{groups.map(([type,rows],i)=><div key={type}><span><i style={{backgroundColor:palette[i%palette.length]}} aria-hidden="true"/>{names[type]??type}</span><strong>{rows.length} / {total}</strong><div className={styles.bar} aria-hidden="true"><span style={{width:100*rows.length/total+"%",backgroundColor:palette[i%palette.length]}}/></div></div>)}</div></div>
+}
 export default function RestrictedOverview({token,workspace,workspaceName,operator,refreshEpoch,openInfrastructure,openMetrics,openTopology}:Props){
  const [resources,setResources]=useState<Resource[]>([]),[history,setHistory]=useState<Signal[]>([]),[selected,setSelected]=useState("");
  const [historyFor,setHistoryFor]=useState("");
  const [loading,setLoading]=useState(true),[historyLoading,setHistoryLoading]=useState(false),[error,setError]=useState(""),[historyError,setHistoryError]=useState("");
  const [now,setNow]=useState(()=>Date.now()/1000);
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()/1000),30_000);return()=>clearInterval(timer)},[]);
- useEffect(()=>{let active=true;setLoading(true);setError("");setResources([]);setHistory([]);request<Resource[]>("/v1/monitor/services",token,undefined,workspace).then(rows=>{
-  if(!active)return;const sorted=rows.filter(r=>validTime(r.last_seen)&&r.last_seen<=Date.now()/1000&&r.metadata&&typeof r.metadata==="object").sort((a,b)=>key(a).localeCompare(key(b)));
-  setResources(sorted);setSelected(previous=>sorted.some(r=>key(r)===previous)?previous:sorted[0]?key(sorted[0]):"");
- }).catch(()=>{if(active){setSelected("");setError("Resource observations could not be loaded. Refresh this view.");}}).finally(()=>{if(active)setLoading(false)});return()=>{active=false}},[token,workspace,refreshEpoch]);
+ useEffect(()=>{let active=true,pending=false;
+ const refresh=async(initial=false)=>{
+  if(pending||!active)return;
+  pending=true;if(initial){setLoading(true);setError("");setResources([]);setHistory([]);}
+  try{
+   const rows=await request<Resource[]>("/v1/monitor/services",token,undefined,workspace);
+   if(!active)return;
+   const sorted=rows.filter(r=>validTime(r.last_seen)&&r.last_seen<=Date.now()/1000&&r.metadata&&typeof r.metadata==="object").sort((a,b)=>key(a).localeCompare(key(b)));
+   setResources(previous=>JSON.stringify(previous)===JSON.stringify(sorted)?previous:sorted);
+   setSelected(previous=>sorted.some(r=>key(r)===previous)?previous:sorted[0]?key(sorted[0]):"");setError("");
+  }catch{if(active){setResources([]);setSelected("");setError("Resource observations could not be loaded. Refresh this view.");}}
+  finally{pending=false;if(active)setLoading(false);}
+ };
+ void refresh(true);const timer=setInterval(()=>{if(!document.hidden)void refresh()},30000);
+ return()=>{active=false;clearInterval(timer)};
+ },[token,workspace,refreshEpoch]);
  const chosen=resources.find(r=>key(r)===selected);
  useEffect(()=>{let active=true;setHistory([]);setHistoryFor("");setHistoryError("");if(!chosen){setHistoryLoading(false);return;}setHistoryLoading(true);
   const query="/v1/monitor/signals?namespace="+encodeURIComponent(chosen.namespace)+"&service="+encodeURIComponent(chosen.service);
@@ -74,12 +92,12 @@ export default function RestrictedOverview({token,workspace,workspaceName,operat
  {[{icon:Layers,label:"Observed resources",value:String(resources.length),description:"Previously recorded, not active count"},{icon:Cloud,label:"With numeric values",value:String(recorded.length),description:"From last resource measurements"},{icon:Activity,label:"Incomplete observations",value:String(incomplete.length),description:"Missing one or more measurements"},{icon:Clock3,label:"Latest recorded sample",value:latest?ageLabel(latest):"Not yet",description:latest?timestamp(latest):"No observations received"}].map(card=><article key={card.label}><card.icon size={18} aria-hidden="true"/><small>{card.label}</small><h3>{card.value}</h3><p>{card.description}</p></article>)}
  </div>
  <div className={styles.summary}><div className={styles.summaryTitle}><ChartNoAxesCombined size={20}/><h3>What the evidence tells us</h3></div>{resources.length?<><p>ARGUS has recorded {resources.length} infrastructure {resources.length===1?"resource":"resources"} across {grouped.length} {grouped.length===1?"type":"types"}. {recorded.length} have numeric values and {incomplete.length} have incomplete measurements. {older>0?older+(older===1?" resource observation is":" resource observations are")+" at least an hour old. ":""}Current service health is unknown; these snapshots do not prove the application is working or failing.</p><p>Business outcomes such as sign-ups, payments, admissions or customer satisfaction are not available from this restricted metric scope. No business KPI or root cause can be inferred.</p></>:<><p>No recorded measurements are available. There is no evidence to assess current health, usage, or business outcomes.</p><button className="secondary" onClick={openInfrastructure}>{operator?"Set up or check connection":"View connection details"} <ArrowRight size={16}/></button></>}</div>
- {resources.length>0&&<><div className={styles.sectionHeading}><div><h3>Resource inventory</h3><p>Grouped by the actual recorded resource type. Current health is unknown.</p></div><button className="secondary" onClick={openTopology}>Observed topology <ArrowRight size={16}/></button></div><div className={styles.groups}>{grouped.map(([type,rows])=><article key={type}><div className={styles.groupHead}>{type==="rds"?<Database size={20}/>:type==="ecs"||type==="ec2"?<Server size={20}/>:<Cloud size={20}/>}<strong>{names[type]??type}</strong><span>{rows.length}</span></div>{rows.map(r=><button key={key(r)} className={styles.resource} aria-pressed={selected===key(r)} onClick={()=>setSelected(key(r))}><span>{r.service}<small>{ageLabel(r.last_seen)} · {missing(r).length?missing(r).length+" missing":"Recorded"}</small></span><ArrowRight size={15}/></button>)}</article>)}</div>
+ {resources.length>0&&<><div className={styles.sectionHeading}><div><h3>Resource inventory</h3><p>Grouped by the actual recorded resource type. Current health is unknown.</p></div><button className="secondary" onClick={openTopology}>Observed topology <ArrowRight size={16}/></button></div><Composition groups={grouped} total={resources.length}/><div className={styles.groups}>{grouped.map(([type,rows])=><article key={type}><div className={styles.groupHead}>{type==="rds"?<Database size={20}/>:type==="ecs"||type==="ec2"?<Server size={20}/>:<Cloud size={20}/>}<strong>{names[type]??type}</strong><span>{rows.length}</span></div>{rows.map(r=><button key={key(r)} className={styles.resource} aria-pressed={selected===key(r)} onClick={()=>setSelected(key(r))}><span>{r.service}<small>{ageLabel(r.last_seen)} · {missing(r).length?missing(r).length+" missing":"Recorded"}</small></span><ArrowRight size={15}/></button>)}</article>)}</div>
  <div className={styles.sectionHeading}><div><h3>Recorded metric trends</h3><p>Actual observations ordered by time. Missing values remain unknown; no interpolated samples.</p></div><button className="secondary" onClick={openMetrics}>Detailed metrics <ArrowRight size={16}/></button></div>
  <label>Choose resource<select value={selected} onChange={e=>setSelected(e.target.value)}>{resources.map(r=><option key={key(r)} value={key(r)}>{r.service} · {names[resourceType(r)]??resourceType(r)}</option>)}</select></label>
  {(historyLoading||historyFor!==selected)?<Skeleton label="Loading resource observation history" kind="metrics"/>:!timeline.length?<p>No historical inventory samples were returned for this resource. Last inventory snapshot is available in Detailed metrics.</p>:<>{historyError&&<div className="enterprise-alert" role="alert">{historyError} Showing the last available inventory snapshot only.</div>}<p className="enterprise-meta">{timeline.length} recorded {timeline.length===1?"timestamp":"timestamps"} from the latest inventory and up to 100 stored signals. {timestamp(timeline[0][0])} to {timestamp(timeline[timeline.length-1][0])}. History is bounded by retention; gaps are not zeroes.</p><div className={styles.trends}>{metricNames.map(name=><Trend key={name} name={name} samples={timeline.map(([at,v])=>({at,value:numerical(v?.[name])?v![name] as number:null}))}/>)}</div></>}
  </>}
  </>}
- <div className={styles.footer}><span>Read-only records · Refresh does not trigger an AWS request.</span><button className="secondary" onClick={openInfrastructure}>Connection details <ArrowRight size={15}/></button></div>
+ <div className={styles.footer}><span>Read-only records · Rechecks saved observations every 30 seconds while visible; no AWS request.</span><button className="secondary" onClick={openInfrastructure}>Connection details <ArrowRight size={15}/></button></div>
  </section>
 }

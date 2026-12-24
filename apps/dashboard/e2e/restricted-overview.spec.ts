@@ -24,6 +24,7 @@ test("restricted viewer opens evidence overview, real trends, and isolated works
  await expect(page.getByText("1 resource observation is at least an hour old.",{exact:false})).toBeVisible();
  await expect(page.getByRole("img",{name:/CPU usage historical plot; 2 recorded samples, 1 missing/})).toBeVisible();
  await expect(page.getByRole("heading",{name:"42%",exact:true})).toBeVisible();
+ await expect(page.getByRole("img",{name:/Recorded resource composition: Container services 1, Databases 1/})).toBeVisible();
  await expect(page.getByRole("button",{name:"Register connector",exact:true})).toHaveCount(0);
  await page.getByLabel("Choose resource").selectOption("metrics-pilot/resource-02");
  await expect(page.getByRole("img",{name:/Database connections historical plot; 4 recorded samples, 0 missing/})).toBeVisible();
