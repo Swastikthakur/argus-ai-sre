@@ -83,11 +83,13 @@ def test_invalid_window_counts(total, errors):
 
 
 def test_best_effort_redaction_obvious_secrets_and_pii():
+    # A deliberately synthetic format-valid marker; no real credential exists.
+    synthetic_aws_id = "AKIA" + "A" * 16
     data = redact(
         {
             "AWS_SECRET_ACCESS_KEY": "SYNTHETIC_TEST_ONLY",
             "database_url": "postgresql://fixture-user:fixture-pass@example.invalid/db",
-            "message": "mock AKIAAAAAAAAAAAAAAAAA; ssn=123-45-6789; https://example.invalid?session=fake-session",
+            "message": f"mock {synthetic_aws_id}; ssn=123-45-6789; https://example.invalid?session=fake-session",
             "fixture@example.invalid": "text",
             "http_status": 503,
         }
@@ -96,7 +98,7 @@ def test_best_effort_redaction_obvious_secrets_and_pii():
     for sentinel in (
         "SYNTHETIC_TEST_ONLY",
         "fixture-pass",
-        "AKIAAAAAAAAAAAAAAAAA",
+        synthetic_aws_id,
         "123-45-6789",
         "fake-session",
         "fixture@example.invalid",
