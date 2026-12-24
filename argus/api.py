@@ -48,8 +48,10 @@ from packages.remediation.actions import decide, emergency_stop, verify_recovery
 from argus.enterprise import router as enterprise_router
 from argus.browser_auth import router as browser_auth_router
 from argus.declared_topology import router as topology_router
+from argus.business_context import router as business_context_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
+from argus.recovery_evidence import router as recovery_review_router
 from argus.security_controls import router as security_router, distributed_allow
 from argus.request_limits import RequestBodyLimit
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
@@ -72,9 +74,11 @@ for router in (
     enterprise_router,
     infrastructure_router,
     staging_router,
+    recovery_review_router,
     security_router,
     browser_auth_router,
     topology_router,
+    business_context_router,
 ):
     app.include_router(router)
 app.add_middleware(RequestBodyLimit)
@@ -200,6 +204,7 @@ def incident_dict(i):
     # Additive/read-only field; historical records without a new assessment
     # deliberately remain unassessed, not retrospectively labelled.
     result["causal_assessment"] = (i.usage or {}).get("causal_assessment")
+    result["business_context"] = (i.usage or {}).get("business_context")
     return result
 
 

@@ -60,6 +60,44 @@ jobs:
           for service in postgres redis api; do
             test -z "$(docker port "$(compose ps -q "$service")")"
           done
+      - name: Verify encrypted private backup and restore on disposable CI database
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          # ubuntu-latest may not package the exact server major; a newer client can decode PG16 dumps.
+          sudo apt-get install -y --no-install-recommends age postgresql-client
+          pg_restore_major=$(pg_restore --version | awk '{split($3, v, "."); print v[1]}')
+          test "$pg_restore_major" -ge 16
+          umask 077
+          scratch=$(mktemp -d "$RUNNER_TEMP/argus-ci-backup.XXXXXX")
+          compose() { docker compose --env-file "$RUNNER_TEMP/private.env" -f compose.private.yaml "$@"; }
+          cleanup() {
+            compose exec -T postgres dropdb -U postgres --if-exists argus_ci_backup_restore >/dev/null 2>&1 || true
+            compose exec -T postgres psql -U postgres -d argus -c 'DROP TABLE IF EXISTS argus_backup_ci_fixture;' >/dev/null 2>&1 || true
+            rm -rf "$scratch"
+          }
+          trap cleanup EXIT
+          compose exec -T postgres psql -U postgres -d argus -v ON_ERROR_STOP=1 -c \
+            "CREATE TABLE argus_backup_ci_fixture (id integer PRIMARY KEY, value text);
+            INSERT INTO argus_backup_ci_fixture VALUES (1, 'opaque-ci-fixture'), (2, 'another-ci-fixture');"
+          mkdir -m 700 "$scratch/backups"
+          age-keygen -o "$scratch/disposable-identity" 2>/dev/null
+          chmod 600 "$scratch/disposable-identity"
+          recipient=$(age-keygen -y "$scratch/disposable-identity")
+          python scripts/private_backup.py create --env-file "$RUNNER_TEMP/private.env" \
+            --destination "$scratch/backups" --recipient "$recipient" --docker-context "$(docker context show)" \
+            --max-bytes 10485760
+          backups=("$scratch/backups"/argus-*)
+          test "${#backups[@]}" -eq 1
+          python scripts/private_backup.py verify --backup-directory "${backups[0]}" --identity "$scratch/disposable-identity"
+          compose exec -T postgres createdb -U postgres argus_ci_backup_restore
+          age --decrypt --identity "$scratch/disposable-identity" "${backups[0]}/argus.dump.age" |
+            compose exec -T postgres pg_restore -U postgres -d argus_ci_backup_restore --exit-on-error
+          query='SELECT id, value FROM argus_backup_ci_fixture ORDER BY id;'
+          before=$(compose exec -T postgres psql -U postgres -d argus -v ON_ERROR_STOP=1 -Atc "$query")
+          after=$(compose exec -T postgres psql -U postgres -d argus_ci_backup_restore -v ON_ERROR_STOP=1 -Atc "$query")
+          test "$before" = "$after"
+          test "$(compose exec -T postgres psql -U postgres -d argus_ci_backup_restore -v ON_ERROR_STOP=1 -Atc "SELECT extname FROM pg_extension WHERE extname='vector';")" = vector
       - if: always()
         run: |
           python scripts/private_compose.py --env-file "$RUNNER_TEMP/private.env" down || true

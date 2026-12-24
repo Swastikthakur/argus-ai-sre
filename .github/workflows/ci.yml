@@ -60,8 +60,12 @@ jobs:
         with: {python-version: '3.12'}
       - run: pip install -e .
       - run: python -m packages.evaluation.run --variants 1 --output /tmp/evaluation-ci.json
+      - run: python -m packages.evaluation.rehearsal packages/evaluation/rehearsal_examples.json > /tmp/rehearsal-ci.json
       - uses: actions/upload-artifact@v4
         with: {name: actual-evaluation-sample,path: /tmp/evaluation-ci.json}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: synthetic-rehearsal-report,path: /tmp/rehearsal-ci.json}
   actual-kubernetes-staging:
     runs-on: ubuntu-latest
     timeout-minutes: 25
