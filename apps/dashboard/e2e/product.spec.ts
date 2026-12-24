@@ -1,4 +1,9 @@
-import {test,expect} from "@playwright/test";
+import {test,expect,type Page} from "@playwright/test";
+
+async function expectNoHorizontalOverflow(page:Page){
+ const dimensions=await page.evaluate(()=>({width:document.documentElement.scrollWidth,viewport:window.innerWidth,contentWidth:document.documentElement.clientWidth,offenders:Array.from(document.querySelectorAll("body *")).map(el=>({tag:el.tagName,className:el.getAttribute("class"),right:Math.round(el.getBoundingClientRect().right),left:Math.round(el.getBoundingClientRect().left)})).filter(el=>el.right>window.innerWidth+1||el.left< -1).slice(0,12)}));
+ expect(dimensions.width,`Horizontal overflow: ${JSON.stringify(dimensions)}`).toBeLessThanOrEqual(dimensions.viewport);
+}
 
 test("landing separates product and public laboratory; public console never asks for credentials", async ({page})=>{
  await page.goto("/");
@@ -9,7 +14,7 @@ test("landing separates product and public laboratory; public console never asks
  await expect(page.getByRole("heading",{name:"Connect your own infrastructure"})).toBeVisible();
  await expect(page.getByLabel("OIDC access token")).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ await expectNoHorizontalOverflow(page);
 });
 
 test("enterprise console verifies identity and attaches selected workspace to inventory requests",async({page})=>{
@@ -128,11 +133,11 @@ test("public marketing and demo entry fit mobile and preserve keyboard controls"
  await page.setViewportSize({width:390,height:844});await page.goto("/");
  await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();
  await expect(page.getByText("Architecture illustration · not live telemetry",{exact:true})).toBeVisible();
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ await expectNoHorizontalOverflow(page);
  await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:true,production:false,mode:"embedded",provider:"deterministic"}}));
  await page.getByRole("link",{name:"Try Demo"}).first().click();
  await expect(page.getByRole("button",{name:"Launch laboratory"})).toBeEnabled();
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ await expectNoHorizontalOverflow(page);
 });
 
 test("loading is request-driven, branded, and never offers public credentials while awaiting config",async({page})=>{
@@ -151,7 +156,9 @@ test("black and pink ARGUS identity is consistent and respects reduced motion",a
  await expect(page.locator(".product-brand .argus-mark")).toBeVisible();
  await expect(page.getByText("Architecture illustration · not live telemetry",{exact:true})).toBeVisible();
  await expect(page.locator(".preview-route")).toHaveCount(2);
+ await expect(page.locator(".hero-light")).toHaveAttribute("aria-hidden","true");
+ expect(await page.locator(".hero-light").evaluate(el=>getComputedStyle(el).overflowX)).toBe("hidden");
  const style=await page.evaluate(()=>{const root=document.querySelector(".product")!,button=document.querySelector(".product-actions .product-button")!;return {canvas:getComputedStyle(root).backgroundColor,accent:getComputedStyle(button).backgroundColor,ink:getComputedStyle(button).color,motion:getComputedStyle(document.querySelector(".product-preview")!).animationName}});
  expect(style).toEqual({canvas:"rgb(0, 0, 0)",accent:"rgb(255, 61, 170)",ink:"rgb(0, 0, 0)",motion:"none"});
- await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ for(const width of [1024,768,390]){await page.setViewportSize({width,height:844});await expectNoHorizontalOverflow(page)}
 });
