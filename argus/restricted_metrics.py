@@ -143,6 +143,7 @@ def assert_clean():
     from argus.declared_topology_models import DeclaredTopology
     from argus.enterprise_models import Organization, OrganizationWorkspace, OrganizationMember, OrganizationInvitation
     from argus.remediation_models import StagingAction, StagingTarget
+    from argus.recovery_models import RecoveryReviewPolicy, RecoveryTrial
 
     disallowed = (
         db.Fault,
@@ -167,6 +168,8 @@ def assert_clean():
         DeclaredTopology,
         StagingAction,
         StagingTarget,
+        RecoveryTrial,
+        RecoveryReviewPolicy,
     )
     with db.Session() as s:
         orgs = list(s.scalars(select(Organization).limit(2)))
