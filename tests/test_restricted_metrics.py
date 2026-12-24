@@ -1,6 +1,8 @@
 """Synthetic restricted metrics profile: never connect to a real AWS or customer DB."""
 
 import os
+import hashlib
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -187,6 +189,93 @@ class RestrictedMetricsTests(unittest.TestCase):
         rm.disconnect(self.tenant, confirm=True)
         self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
         self.assertEqual(len(numeric_snapshot(self.other)["nodes"]), 1)
+
+    def test_owner_manifest_is_opt_in_and_fail_closed(self):
+        now = int(db.now())
+        config_digest = "a" * 64
+        path = Path(self.dir.name) / "architecture.json"
+        manifest = {
+            "version": 1, "workspace_id": self.tenant, "approved_config_sha256": config_digest,
+            "approved_at": now - 30, "expires_at": now + 7200,
+            "resources": [
+                {"alias": "resource-01", "resource_type": "ecs"},
+                {"alias": "resource-02", "resource_type": "rds"},
+            ],
+            "edges": [{"source": "resource-01", "target": "resource-02",
+                       "relation": "stores", "provenance": "owner-verified-configuration"}],
+        }
+
+        def install(data):
+            content = json.dumps(data).encode()
+            path.write_bytes(content)
+            path.chmod(0o600)
+            os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_SHA256"] = hashlib.sha256(content).hexdigest()
+
+        install(manifest)
+        os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_PATH"] = str(path)
+        os.environ["ARGUS_RESTRICTED_TOPOLOGY_APPROVED_CONFIG_SHA256"] = config_digest
+        self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
+        os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_ENABLED"] = "1"
+        result = numeric_snapshot(self.tenant)
+        self.assertEqual(result["manifest_status"], "approved")
+        self.assertEqual(result["dependencies"], "owner-supplied")
+        self.assertIsNone(result["nodes"][0]["last_seen"])
+        self.assertEqual(result["nodes"][0]["evidence"], [])
+        self.assertEqual(result["edges"][0]["provenance"], "owner-verified-configuration")
+        self.assertNotIn(config_digest, json.dumps(result))
+        self.assertEqual(numeric_snapshot(self.other)["nodes"], [])
+        self.assertEqual(numeric_snapshot(self.other)["edges"], [])
+        self.ingest(self.tenant, production.Batch(signals=[self.signal()]))
+        result = numeric_snapshot(self.tenant)
+        self.assertIsNotNone(result["nodes"][0]["last_seen"])
+        self.assertEqual(result["nodes"][0]["resource_type"], "ecs")
+        self.assertIsNone(result["nodes"][1]["last_seen"])
+        for invalid in (
+            manifest | {"workspace_id": self.other},
+            manifest | {"approved_config_sha256": "b"*64},
+            manifest | {"approved_at": now-100, "expires_at": now-1},
+            manifest | {"edges": [manifest["edges"][0] | {"target": "resource-03"}]},
+            manifest | {"resources": [manifest["resources"][0] | {"alias": "raw-name"}]},
+            manifest | {"resources": [manifest["resources"][0] | {"resource_type": "rds"}, manifest["resources"][1]]},
+            manifest | {"unexpected": "raw-private-value"},
+        ):
+            install(invalid)
+            invalid_result = numeric_snapshot(self.tenant)
+            self.assertEqual(invalid_result["manifest_status"], "unavailable")
+            self.assertEqual(invalid_result["dependencies"], "unknown")
+            self.assertEqual(invalid_result["edges"], [])
+            self.assertEqual(len(invalid_result["nodes"]), 1)
+        install(manifest)
+        os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_SHA256"] = "f"*64
+        self.assertEqual(numeric_snapshot(self.tenant)["edges"], [])
+        # Window evidence is specific to ALB target requests, so a configured
+        # non-ALB resource cannot be accepted even without observed inventory.
+        self.ingest(self.tenant, production.Batch(signals=[
+            self.signal("b", service="resource-02", kind="window",
+                        payload={"window": "5m", "total": 10, "errors": 1, "scope": "alb_target_selected_requests"}),
+        ]))
+        install(manifest)
+        contradicted = numeric_snapshot(self.tenant)
+        self.assertEqual(contradicted["manifest_status"], "unavailable")
+        self.assertEqual(contradicted["edges"], [])
+        self.assertIsNone(contradicted["manifest_valid_until"])
+        # Effective validity is also provided when there are no approved edges.
+        manifest = manifest | {
+            "resources": [manifest["resources"][0], {"alias": "resource-02", "resource_type": "alb"}],
+            "edges": [],
+        }
+        install(manifest)
+        no_edges = numeric_snapshot(self.tenant)
+        self.assertEqual(no_edges["manifest_status"], "approved")
+        self.assertEqual(no_edges["manifest_valid_until"], manifest["expires_at"])
+        self.assertEqual(no_edges["edges"], [])
+        install(manifest)
+        path.chmod(0o644)
+        self.assertEqual(numeric_snapshot(self.tenant)["edges"], [])
+        install(manifest)
+        rm.disconnect(self.tenant, confirm=True)
+        self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
+        self.assertEqual(numeric_snapshot(self.tenant)["edges"], [])
 
     def test_expired_hidden_and_pruned_disconnect_is_scoped(self):
         batch = production.Batch(signals=[self.signal()])
