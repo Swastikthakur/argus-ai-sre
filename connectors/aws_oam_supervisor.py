@@ -7,6 +7,8 @@ import json
 import logging
 import math
 import os
+import re
+import stat
 from pathlib import Path
 import time
 from typing import Literal
@@ -219,7 +221,7 @@ def verify_per_poll(args, policy, now):
     runtime.active(lease, args.stop, now)
 
 
-def tick(args, clock=time.time):
+def tick(args, clock=time.time, *, prepare=None, gate=None, broker=None, preflight_only=False):
     """At most one externally authorized attempt per supervisor wake. No catch-up."""
     if type(clock()) not in (int, float) or not math.isfinite(clock()):
         raise Blocked("Clock invalid")
@@ -238,6 +240,10 @@ def tick(args, clock=time.time):
             raise Blocked("Supervisor paused or previous attempt unresolved")
         # Any failed authorization after the persistent ledger is locked latches pause.
         policy = enrollment_for(args, now)
+        if (preflight_only or broker is not None or gate is not None) and prepare is None:
+            raise Blocked("External launcher hooks require authenticated inbox preparation")
+        if gate is not None:
+            gate(now)
         pinned_path(args.journal, policy.journal_path)
         pinned_path(args.stop, policy.stop_path)
         if private_json(args.stop) != {"state": "run"}:
@@ -263,6 +269,8 @@ def tick(args, clock=time.time):
         if now < last_attempt + policy.poll_interval_seconds:
             return {"status": "waiting", "aws_calls": 0, "scheduler_enabled": False}
         runtime.clean_environment()
+        if prepare is not None:
+            prepare(args, policy, now)
         verify_per_poll(args, policy, now)
         if any(row.lease_sha256 == args.lease_sha256 for row in attempts):
             raise Blocked("Recurring lease already consumed")
@@ -272,7 +280,6 @@ def tick(args, clock=time.time):
         if stamp < now or stamp < last_attempt + policy.poll_interval_seconds:
             raise Blocked("Clock moved backwards before reservation")
         verify_per_poll(args, policy, stamp)
-        append_state(fd, rows, "attempt", stamp, args.lease_sha256)
 
         def bounded_clock():
             current = clock()
@@ -283,18 +290,64 @@ def tick(args, clock=time.time):
             # calls or delivery even before the short lease expires.
             if verified_enrollment(args) != policy:
                 raise Blocked("Recurring enrollment changed")
+            if gate is not None:
+                gate(int(current))
             verify_per_poll(args, policy, int(current))
             return current
 
-        args.mode = "once"
-        report = runtime.execute(args, clock=bounded_clock)
+        if prepare is not None:
+            # Existing runtime's status path verifies full private input,
+            # exact price, CA, source receipt and activation offline. Never
+            # acquire credentials merely to discover a validation failure.
+            args.mode = "status"
+            checked = runtime.execute(args, clock=bounded_clock)
+            if checked.get("status") != "local_inputs_valid" or checked.get("aws_calls") != 0:
+                raise Blocked("Offline one-shot preflight failed")
+            if preflight_only:
+                return {"status": "preflight_ready", "aws_calls": 0, "scheduler_enabled": False}
+            if broker is None:
+                raise Blocked("No independently approved credential broker configured")
+        stamp = int(bounded_clock())
+        append_state(fd, rows, "attempt", stamp, args.lease_sha256)
+        received_fd = None
+        fd_identity = None
+        try:
+            if broker is not None:
+                lease = ExecutionLease.model_validate(private_json(args.lease, args.lease_sha256))
+                # No customer dimensions, tokens or source identifiers sent
+                # to a broker; only the approved temporary monitoring role.
+                bounded_clock()
+                received_fd = broker(lease.role_arn, lease.role_id, lease.region, lease.expires_at, bounded_clock)
+                if type(received_fd) is not int or received_fd < 3:
+                    raise Blocked("Broker returned invalid descriptor")
+                fd_info = os.fstat(received_fd)
+                fd_identity = (fd_info.st_dev, fd_info.st_ino)
+                anonymous = fd_info.st_nlink == 0
+                if Path("/proc/self/fd").is_dir():
+                    anonymous = bool(re.fullmatch(r"pipe:\[[0-9]+\]", os.readlink(f"/proc/self/fd/{received_fd}")))
+                if not stat.S_ISFIFO(fd_info.st_mode) or fd_info.st_uid != os.getuid() or not anonymous:
+                    raise Blocked("Broker must return an owner-only anonymous temporary pipe descriptor")
+                args.credentials_fd = received_fd
+                bounded_clock()
+            args.mode = "once"
+            report = runtime.execute(args, clock=bounded_clock)
+        finally:
+            # Runtime takes ownership when it reads the pipe. Close a still
+            # open descriptor after a pre-read failure; never close a reused FD.
+            if received_fd is not None and fd_identity is not None:
+                try:
+                    remaining = os.fstat(received_fd)
+                    if (remaining.st_dev, remaining.st_ino) == fd_identity:
+                        os.close(received_fd)
+                except OSError:
+                    pass
         # Delivery can be degraded by unknown samples; that is a successful
         # bounded observation, not permission for a retry. Only valid runtime
         # completion may transition from attempt to complete.
         if report.get("status") not in ("healthy", "degraded") or report.get("scheduler_enabled") is not False:
             raise Blocked("One-shot did not complete")
-        verify_per_poll(args, policy, int(clock()))
-        append_state(fd, rows, "complete", int(clock()), args.lease_sha256)
+        completed = int(bounded_clock())
+        append_state(fd, rows, "complete", completed, args.lease_sha256)
         return {**report, "supervisor": "one_attempt_complete"}
     except Exception:
         if rows is not None and (not rows or rows[-1].kind != "paused"):
