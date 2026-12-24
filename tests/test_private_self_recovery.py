@@ -307,7 +307,7 @@ def test_actual_docker_command_shape_scoped_to_local_allowlisted_project(monkeyp
         "--format",
         "{{.ID}}",
     ]
-    assert argv[-1] == ["docker", "--context", scope.context, "restart", "--time", "10", snap["worker"].id]
+    assert argv[-1] == ["docker", "--context", scope.context, "restart", "--timeout", "10", snap["worker"].id]
     for _, kwargs in run.commands:
         assert not {"DOCKER_HOST", "COMPOSE_PROJECT_NAME", "ARGUS_PUBLIC_DEMO"} & kwargs["env"].keys()
 
@@ -375,3 +375,21 @@ def test_restart_method_rechecks_allowlisted_target_and_health():
     with pytest.raises(sr.RecoveryError, match="no longer"):
         driver.restart(run.snap["worker"])
     assert all("restart" not in cmd for cmd, _ in run.commands)
+
+
+def test_restart_receipt_requires_exact_id_even_if_command_returns_success():
+    scope = sr.make_scope("default")
+    run = Runner(scope)
+    run.snap = bad(run.snap)
+    target = run.snap["worker"]
+
+    def noisy_receipt(argv, **kwargs):
+        result = run(argv, **kwargs)
+        if "restart" in argv:
+            # Docker deprecated --time output really does prepend text to stdout.
+            return subprocess.CompletedProcess(argv, 0, "warning\n" + result.stdout, "")
+        return result
+
+    driver = sr.LocalDocker(scope, run=noisy_receipt)
+    with pytest.raises(sr.RecoveryError, match="receipt"):
+        driver.restart(target)
