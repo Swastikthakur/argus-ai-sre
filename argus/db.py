@@ -243,9 +243,15 @@ def configure(url: str | None = None):
 
 def register_models():
     # Separate modules keep enterprise feature migrations additive.
-    from argus import connector_models, declared_topology_models, enterprise_models, remediation_models, security_models
+    from argus import (
+        connector_models, declared_topology_models, enterprise_models,
+        recovery_models, remediation_models, security_models,
+    )
 
-    return (connector_models, declared_topology_models, enterprise_models, remediation_models, security_models)
+    return (
+        connector_models, declared_topology_models, enterprise_models,
+        recovery_models, remediation_models, security_models,
+    )
 
 
 def init_db():
