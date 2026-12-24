@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from datetime import datetime
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 import httpx
-from argus.production import Signal, redact, NAME
+from argus.production import alertmanager_instance_key, Signal, redact, NAME
 
 WINDOWS = ("5m", "30m", "1h", "6h")
 METRIC = re.compile(r"^[a-zA-Z_:][a-zA-Z0-9_:]{0,100}$")
@@ -216,6 +217,12 @@ class Collector:
                 continue
             if self.services and service not in self.services:
                 continue
+            try:
+                instance_key = alertmanager_instance_key(item.get("fingerprint"), labels)
+                starts = item.get("startsAt")
+                observed = datetime.fromisoformat(starts.replace("Z", "+00:00")).timestamp() if starts else time.time()
+            except (ValueError, TypeError, AttributeError):
+                continue
             output.append(
                 self.observation(
                     "alertmanager",
@@ -224,10 +231,12 @@ class Collector:
                     {
                         "status": "firing",
                         "alertname": labels.get("alertname", "Alert"),
+                        "alert_instance": instance_key,
                         "summary": item.get("annotations", {}).get("summary", ""),
                         "severity": labels.get("severity", ""),
                     },
-                    external_id=identity("alertmanager", item.get("fingerprint"), item.get("startsAt")),
+                    observed=observed,
+                    external_id=identity("alertmanager", instance_key, item.get("startsAt")),
                 )
             )
         return output

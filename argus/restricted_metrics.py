@@ -163,6 +163,7 @@ def assert_clean():
         db.MonitoredService,
         db.SLOPolicy,
         db.ExternalAlert,
+        db.ExternalAlertCursor,
         DeclaredTopology,
         StagingAction,
         StagingTarget,
