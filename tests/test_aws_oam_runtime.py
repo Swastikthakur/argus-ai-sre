@@ -60,6 +60,7 @@ def fixture(runtime, monkeypatch):  # noqa: F811
         "control-ca": root / "ca",
         "connector-token": root / "token",
         "activation": root / "activation",
+        "source-link-receipt": root / "link-receipt",
     }
     write_private(paths["journal"], JOURNAL_HEADER)
     ca_sha = write_private(paths["control-ca"], cert)
@@ -91,6 +92,25 @@ def fixture(runtime, monkeypatch):  # noqa: F811
         "control_ca_sha256": ca_sha,
         "connector_token_sha256": token_sha,
     }
+    receipt = {
+        **{
+            k: act[k]
+            for k in (
+                "approval_sha256",
+                "region",
+                "source_account_id",
+                "monitoring_account_id",
+                "source_link_arn",
+                "monitoring_sink_arn",
+            )
+        },
+        "resource_types": ["AWS::CloudWatch::Metric"],
+        "linked_namespaces": json.loads(paths["approval"].read_text())["namespaces"],
+        "exact_namespace_filter_verified": True,
+        "source_owner_verified": True,
+        "verified_at": args["now"],
+    }
+    act["source_link_receipt_sha256"] = write_private(paths["source-link-receipt"], json.dumps(receipt).encode())
     return paths, act, args["now"]
 
 
@@ -102,7 +122,7 @@ def arguments(fixture, mode):
         output += ["--" + name, str(path)]
     for name in ("approval", "lease", "runtime", "price"):
         output += ["--" + name + "-sha256", act[name + "_sha256"]]
-    return output + ["--activation-sha256", digest]
+    return output + ["--activation-sha256", digest, "--source-link-receipt-sha256", act["source_link_receipt_sha256"]]
 
 
 def temporary_pipe(now):
@@ -280,3 +300,131 @@ def test_real_sdk_construction_without_any_calls(monkeypatch):
     assert client.meta.endpoint_url == "https://sts.ap-south-2.amazonaws.com"
     assert client.meta.config.retries["total_max_attempts"] == 1
     client.close()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "source_link_arn",
+        "monitoring_sink_arn",
+        "linked_namespaces",
+        "resource_types",
+        "source_owner_verified",
+        "exact_namespace_filter_verified",
+        "verified_at",
+    ],
+)
+def test_source_receipt_scope_fail_closed(fixture, wire, capsys, field):
+    paths, act, _ = fixture
+    receipt = json.loads(paths["source-link-receipt"].read_text())
+    receipt[field] = {
+        "source_link_arn": act["monitoring_sink_arn"],
+        "monitoring_sink_arn": act["source_link_arn"],
+        "linked_namespaces": ["AWS/SecretsManager"],
+        "resource_types": ["AWS::Logs::LogGroup"],
+        "source_owner_verified": False,
+        "exact_namespace_filter_verified": False,
+        "verified_at": 0,
+    }[field]
+    act["source_link_receipt_sha256"] = write_private(paths["source-link-receipt"], json.dumps(receipt).encode())
+    assert reader.main(arguments(fixture, "once")) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    assert not wire[0] and not FakeSession.instances
+
+
+def test_named_endpoint_offline_status(fixture, wire, capsys):
+    fixture[1]["control_url"] = "https://app.argus.test:8443"
+    assert reader.main(arguments(fixture, "status")) == 0
+    assert json.loads(capsys.readouterr().out)["aws_calls"] == 0
+    assert not wire[0] and not FakeSession.instances
+
+
+@pytest.mark.parametrize("hostname", ["app.argus.test", "other.invalid"])
+def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
+    """Only an ephemeral local synthetic TLS server. Never contact AWS or real ARGUS."""
+    import http.server
+    import socket
+    import threading
+    import httpcore
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
+    now = datetime.now(timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=1))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(hostname)]), critical=False)
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+    )
+    cert_path = tmp_path / "synthetic.pem"
+    key_path = tmp_path / "synthetic-key.pem"
+    write_private(cert_path, cert)
+    write_private(
+        key_path,
+        key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()
+        ),
+    )
+    received = []
+    tls_names = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.headers["Host"], self.path, self.client_address[0]))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    ssl_server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ssl_server.load_cert_chain(cert_path, key_path)
+    ssl_server.set_servername_callback(lambda _, name, __: tls_names.append(name))
+    server.socket = ssl_server.wrap_socket(server.socket, server_side=True)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    resolver = socket.getaddrinfo
+    resolved = []
+
+    def guard_resolver(host, *args, **kwargs):
+        resolved.append(host)
+        assert host == "127.0.0.1", "Unexpected DNS or non-loopback network target"
+        return resolver(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", guard_resolver)
+    url = f"https://app.argus.test:{port}"
+    context = reader.control_context(url, cert)
+    transport = reader.control_transport(url, context)
+    try:
+        with httpx.Client(transport=transport, follow_redirects=False, trust_env=False, timeout=3) as client:
+            if hostname == "app.argus.test":
+                response = client.get(url + "/reader-ready")
+                assert response.status_code == 200
+                assert received == [(f"app.argus.test:{port}", "/reader-ready", "127.0.0.1")]
+                with pytest.raises(Blocked):
+                    client.get(f"https://other.invalid:{port}/reader-ready")
+                with pytest.raises(Blocked):
+                    client.get(url + "/reader-ready", headers={"Host": "wrong.invalid"})
+                with pytest.raises(Blocked):
+                    client.get(url + "/reader-ready", extensions={"sni_hostname": "wrong.invalid"})
+            else:
+                with pytest.raises(httpcore.ConnectError):
+                    client.get(url + "/reader-ready")
+                assert not received
+            assert tls_names == ["app.argus.test"]
+            assert resolved == ["127.0.0.1"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

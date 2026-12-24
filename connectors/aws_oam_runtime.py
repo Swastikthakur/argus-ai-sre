@@ -22,9 +22,10 @@ from urllib.parse import urlsplit
 
 import botocore.session
 import httpx
+import httpcore
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from connectors.aws_oam import DIGEST, private_json, unique_object, reject_constant
+from connectors.aws_oam import DIGEST, METRIC_TYPE, private_json, unique_object, reject_constant
 from connectors.aws_oam_adapter import build_injected_clients, deliver_to_injected_sink, validate_runtime
 from connectors.aws_oam_guard import Blocked, active, guarded_once, open_journal, read_journal
 
@@ -40,6 +41,7 @@ class Activation(BaseModel):
     lease_sha256: str = Field(pattern=DIGEST.pattern)
     runtime_sha256: str = Field(pattern=DIGEST.pattern)
     price_sha256: str = Field(pattern=DIGEST.pattern)
+    source_link_receipt_sha256: str = Field(pattern=DIGEST.pattern)
     source_account_id: str = Field(pattern=r"^[0-9]{12}$")
     monitoring_account_id: str = Field(pattern=r"^[0-9]{12}$")
     role_arn: str
@@ -60,6 +62,23 @@ class Activation(BaseModel):
     workspace_id: str = Field(pattern=r"^[0-9a-f-]{36}$")
     control_ca_sha256: str = Field(pattern=DIGEST.pattern)
     connector_token_sha256: str = Field(pattern=DIGEST.pattern)
+
+
+class SourceLinkReceipt(BaseModel):
+    """Decrypted owner-verified source-side evidence, independently digest-pinned."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    approval_sha256: str = Field(pattern=DIGEST.pattern)
+    region: str
+    source_account_id: str
+    monitoring_account_id: str
+    source_link_arn: str
+    monitoring_sink_arn: str
+    resource_types: list[str]
+    linked_namespaces: list[str]
+    exact_namespace_filter_verified: StrictBool
+    source_owner_verified: StrictBool
+    verified_at: int
 
 
 def private_bytes(path, expected_sha):
@@ -159,7 +178,11 @@ class ExplicitSession:
         return self.sdk.create_client(service, **kwargs)
 
 
-def control_context(url, ca):
+LOCAL_DNS = "app.argus.test"
+PINNED_IP = "127.0.0.1"
+
+
+def control_endpoint(url):
     parsed = urlsplit(url)
     if (
         parsed.scheme != "https"
@@ -170,14 +193,104 @@ def control_context(url, ca):
         or parsed.fragment
         or parsed.hostname is None
         or parsed.port is None
-        or not ipaddress.ip_address(parsed.hostname).is_loopback
     ):
-        raise Blocked("Control URL must be literal loopback HTTPS with explicit port")
+        raise Blocked("Control URL must be an approved loopback HTTPS endpoint with explicit port")
+    if parsed.hostname != LOCAL_DNS and not ipaddress.ip_address(parsed.hostname).is_loopback:
+        raise Blocked("Control URL must be an approved loopback HTTPS endpoint")
+    return parsed
+
+
+def control_context(url, ca):
+    control_endpoint(url)
     # Trust only the independently reviewed private CA; never ambient/system CA.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_verify_locations(cadata=ca.decode("ascii"))
     return context
+
+
+class PinnedLoopbackBackend(httpcore.SyncBackend):
+    """Dial only a numeric loopback address; httpcore retains original TLS origin."""
+
+    def __init__(self, port):
+        self.port = port
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        if host != LOCAL_DNS or port != self.port or local_address is not None:
+            raise Blocked("Unexpected private control socket target")
+        return super().connect_tcp(PINNED_IP, port, timeout=timeout, socket_options=socket_options)
+
+    def connect_unix_socket(self, *args, **kwargs):
+        raise Blocked("Unix socket fallback prohibited")
+
+
+class CoreResponseStream(httpx.SyncByteStream):
+    def __init__(self, stream):
+        self.stream = stream
+
+    def __iter__(self):
+        yield from self.stream
+
+    def close(self):
+        self.stream.close()
+
+
+class PinnedLoopbackTransport(httpx.BaseTransport):
+    """Preserve HTTPS origin/Host/SNI while substituting the TCP destination only."""
+
+    def __init__(self, port, context):
+        self.port = port
+        if not context.check_hostname or context.verify_mode != ssl.CERT_REQUIRED:
+            raise Blocked("Hostname and peer certificate verification required")
+        self.pool = httpcore.ConnectionPool(
+            ssl_context=context,
+            proxy=None,
+            retries=0,
+            http1=True,
+            http2=False,
+            max_connections=1,
+            max_keepalive_connections=0,
+            network_backend=PinnedLoopbackBackend(port),
+        )
+
+    def handle_request(self, request):
+        host = LOCAL_DNS if self.port == 443 else f"{LOCAL_DNS}:{self.port}"
+        if (
+            request.url.scheme != "https"
+            or request.url.host != LOCAL_DNS
+            or (request.url.port or 443) != self.port
+            or request.headers.get("host") != host
+            or request.extensions.get("sni_hostname") is not None
+        ):
+            raise Blocked("Private control HTTP origin mismatch")
+        # Public httpcore transport API: host is intentionally the DNS name so
+        # TLS validates its certificate and uses that name for SNI.
+        core_request = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(
+                scheme=request.url.raw_scheme, host=request.url.raw_host, port=self.port, target=request.url.raw_path
+            ),
+            headers=request.headers.raw,
+            content=request.stream,
+            extensions=request.extensions,
+        )
+        response = self.pool.handle_request(core_request)
+        return httpx.Response(
+            status_code=response.status,
+            headers=response.headers,
+            stream=CoreResponseStream(response.stream),
+            extensions=response.extensions,
+        )
+
+    def close(self):
+        self.pool.close()
+
+
+def control_transport(url, context):
+    parsed = control_endpoint(url)
+    if parsed.hostname == LOCAL_DNS:
+        return PinnedLoopbackTransport(parsed.port, context)
+    return httpx.HTTPTransport(verify=context, trust_env=False, retries=0)
 
 
 class PrivateSink:
@@ -188,7 +301,7 @@ class PrivateSink:
             trust_env=False,
             follow_redirects=False,
             timeout=5,
-            transport=httpx.HTTPTransport(verify=context, trust_env=False, retries=0),
+            transport=control_transport(activation.control_url, context),
             headers={
                 "Authorization": "Bearer " + token,
                 "X-Argus-Workspace": activation.workspace_id,
@@ -209,7 +322,10 @@ class PrivateSink:
 
     def config(self):
         info = self.query("GET", "/v1/infrastructure/reader-ready")
-        if info != {**PROTECTED_PROFILE, "managed_connector_active": True}:
+        if info != {**PROTECTED_PROFILE, "managed_connector_active": True} or any(
+            type(info[k]) is not bool
+            for k in ("public", "production", "restricted_metrics_only", "managed_connector_active")
+        ):
             raise Blocked("Restricted private control profile not ready")
         return info
 
@@ -247,6 +363,39 @@ def validate_activation(args, approval, config, lease, runtime, clock):
         or not lease.not_before <= activation.source_cost_checked_at <= clock()
     ):
         raise Blocked("Independent bounded pilot activation not approved")
+    if args.source_link_receipt_sha256 != activation.source_link_receipt_sha256:
+        raise Blocked("Independent source link receipt digest mismatch")
+    receipt = SourceLinkReceipt.model_validate(
+        json.loads(
+            private_bytes(args.source_link_receipt, args.source_link_receipt_sha256),
+            object_pairs_hook=unique_object,
+            parse_constant=reject_constant,
+        )
+    )
+    if (
+        (
+            receipt.approval_sha256,
+            receipt.region,
+            receipt.source_account_id,
+            receipt.monitoring_account_id,
+            receipt.source_link_arn,
+            receipt.monitoring_sink_arn,
+        )
+        != (
+            args.approval_sha256,
+            runtime.region,
+            config.source_account_id,
+            config.monitoring_account_id,
+            activation.source_link_arn,
+            activation.monitoring_sink_arn,
+        )
+        or receipt.resource_types != [METRIC_TYPE]
+        or sorted(receipt.linked_namespaces) != sorted(approval.namespaces)
+        or not receipt.exact_namespace_filter_verified
+        or not receipt.source_owner_verified
+        or not lease.not_before - 86400 <= receipt.verified_at <= clock()
+    ):
+        raise Blocked("Exact independently verified source link receipt required")
     for kind, arn, account in (
         ("link", activation.source_link_arn, config.source_account_id),
         ("sink", activation.monitoring_sink_arn, config.monitoring_account_id),
@@ -290,7 +439,7 @@ def execute(args, clock=time.time):
         price_sha256=args.price_sha256,
         now=clock(),
     )
-    for digest in (args.price_sha256, args.activation_sha256):
+    for digest in (args.price_sha256, args.activation_sha256, args.source_link_receipt_sha256):
         if not DIGEST.fullmatch(digest):
             raise Blocked("Independent evidence digest required")
     approval, config, lease, runtime = validate_runtime(**runtime_args)
@@ -342,17 +491,19 @@ def main(argv=None):
         "runtime",
         "price",
         "activation",
+        "source-link-receipt",
         "stop",
         "journal",
         "control-ca",
         "connector-token",
     ):
         parser.add_argument("--" + name, type=Path, required=True)
-    for name in ("approval", "lease", "runtime", "price", "activation"):
+    for name in ("approval", "lease", "runtime", "price", "activation", "source-link-receipt"):
         parser.add_argument("--" + name + "-sha256", required=True)
     parser.add_argument("--credentials-fd", type=int)
     args = parser.parse_args(argv)
     # Prevent library debug configuration from printing wire credentials/data.
+    prior_logging = logging.root.manager.disable
     logging.disable(logging.CRITICAL)
     try:
         print(json.dumps(execute(args)), flush=True)
@@ -361,6 +512,8 @@ def main(argv=None):
         # Do not expose paths, secrets, identifiers, raw metrics or SDK errors.
         print(json.dumps({"status": "blocked", "scheduler_enabled": False}), flush=True)
         return 1
+    finally:
+        logging.disable(prior_logging)
 
 
 if __name__ == "__main__":
