@@ -145,3 +145,13 @@ test("loading is request-driven, branded, and never offers public credentials wh
  finish();await expect(page.getByRole("heading",{name:"Connect your own infrastructure"})).toBeVisible();
  await expect(page.locator(".argus-skeleton")).toHaveCount(0);
 });
+
+test("black and pink ARGUS identity is consistent and respects reduced motion",async({page})=>{
+ await page.emulateMedia({reducedMotion:"reduce"});await page.goto("/");
+ await expect(page.locator(".product-brand .argus-mark")).toBeVisible();
+ await expect(page.getByText("Architecture illustration · not live telemetry",{exact:true})).toBeVisible();
+ await expect(page.locator(".preview-route")).toHaveCount(2);
+ const style=await page.evaluate(()=>{const root=document.querySelector(".product")!,button=document.querySelector(".product-actions .product-button")!;return {canvas:getComputedStyle(root).backgroundColor,accent:getComputedStyle(button).backgroundColor,ink:getComputedStyle(button).color,motion:getComputedStyle(document.querySelector(".product-preview")!).animationName}});
+ expect(style).toEqual({canvas:"rgb(0, 0, 0)",accent:"rgb(255, 61, 170)",ink:"rgb(0, 0, 0)",motion:"none"});
+ await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+});

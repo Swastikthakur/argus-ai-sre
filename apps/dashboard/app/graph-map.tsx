@@ -9,7 +9,7 @@ export default function GraphMap({nodes,edges}:{nodes:Node[];edges:Edge[]}){
  const maxX=Math.max(...nodes.map(n=>n.position.x+width))+margin,maxY=Math.max(...nodes.map(n=>n.position.y+height))+margin;
  const index=new Map(nodes.map(n=>[n.id,n]));
  return <Panel position="top-left"><svg className="graph-minimap" role="img" aria-label="Graph overview" viewBox={`${minX} ${minY} ${maxX-minX} ${maxY-minY}`}>
-  {edges.map(e=>{const a=index.get(e.source),b=index.get(e.target);if(!a||!b)return null;return <line key={e.id} x1={a.position.x+width/2} y1={a.position.y+height/2} x2={b.position.x+width/2} y2={b.position.y+height/2} stroke={e.animated?"#fb7185":"#559acc"} strokeWidth={8} strokeOpacity={.8}/>})}
-  {nodes.map(n=><rect key={n.id} x={n.position.x} y={n.position.y} width={width} height={height} rx={12} fill={n.className?.includes("node-error")?"#552938":"#204564"} stroke={n.className?.includes("node-error")?"#fb7185":"#90c4ed"} strokeWidth={7}/>)}
+  {edges.map(e=>{const a=index.get(e.source),b=index.get(e.target);if(!a||!b)return null;return <line key={e.id} x1={a.position.x+width/2} y1={a.position.y+height/2} x2={b.position.x+width/2} y2={b.position.y+height/2} stroke={typeof e.style?.stroke==="string"?e.style.stroke:"#888888"} strokeWidth={8} strokeOpacity={.8}/>})}
+  {nodes.map(n=><rect key={n.id} x={n.position.x} y={n.position.y} width={width} height={height} rx={12} fill={n.className?.includes("node-error")?"#382020":"#333333"} stroke={n.className?.includes("node-error")?"#FF625D":n.selected?"#FF3DAA":"#868686"} strokeWidth={7}/>)}
  </svg></Panel>
 }
