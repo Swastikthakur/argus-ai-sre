@@ -327,7 +327,9 @@ class LocalDocker:
         fresh = self.snapshot()
         if fresh.get(candidate.name) != candidate or not _eligible(fresh, self.scope, candidate.name):
             raise RecoveryError("Restart target is no longer an eligible ARGUS service")
-        if self._command(["restart", "--time", "10", candidate.id], timeout=25) != candidate.id:
+        # The deprecated --time spelling can print a warning to stdout,
+        # contaminating the otherwise exact full-ID success receipt.
+        if self._command(["restart", "--timeout", "10", candidate.id], timeout=25) != candidate.id:
             raise RecoveryError("Restart receipt not verified; preserve cooldown and inspect locally")
 
 
