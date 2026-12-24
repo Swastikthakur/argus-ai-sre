@@ -162,3 +162,44 @@ test("black and pink ARGUS identity is consistent and respects reduced motion",a
  expect(style).toEqual({canvas:"rgb(0, 0, 0)",accent:"rgb(255, 61, 170)",ink:"rgb(0, 0, 0)",motion:"none"});
  for(const width of [1024,768,390]){await page.setViewportSize({width,height:844});await expectNoHorizontalOverflow(page)}
 });
+
+async function recoveryFixture(page:import("@playwright/test").Page,role:"operator"|"viewer"|"owner"|"approver",status:string,source:string,restricted=false){
+ const incident={id:"recovery",title:"Monitoring recovery fixture",namespace:"test",service:"application",source,status,severity:"P1",detected:1800000000,root_cause:null,evidence:[],hypotheses:[],timeline:[]};
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production",restricted_metrics_only:restricted}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-user",can_create_organization:false,organizations:[{id:"org",name:"Fixture",role,workspaces:[{id:"ws",name:"Fixture",environment:"production",role}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/incidents",r=>r.fulfill({json:[incident]}));
+ await page.route("**/backend/v1/approvals",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/incidents/recovery",r=>r.fulfill({json:incident}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();
+ if(!restricted){await page.getByRole("button",{name:"Incidents",exact:true}).click();await page.getByRole("button",{name:"Inspect incident"}).click();await expect(page.getByRole("heading",{name:"Monitoring recovery fixture"})).toBeVisible()}
+ return incident;
+}
+
+test("operator explicitly confirms monitoring recovery, handles rejection, and refreshes the list and detail",async({page})=>{
+ const incident=await recoveryFixture(page,"operator","monitor_recovered","external");
+ const calls:unknown[]=[];let reject=true,release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve});
+ await page.route("**/backend/v1/incidents/recovery/close",async r=>{
+   expect(r.request().method()).toBe("POST");expect(r.request().headers()["x-argus-workspace"]).toBe("ws");calls.push(r.request().postDataJSON());
+   if(reject)return r.fulfill({status:409,json:{detail:"Monitoring recovery no longer eligible"}});
+   await gate;incident.status="resolved";
+   return r.fulfill({json:{status:"resolved",confirmed_at:1800000100}});
+ });
+ const button=page.getByRole("button",{name:"Confirm monitoring recovery"});
+ await expect(button).toBeVisible();await expect(page.getByText(/not independent application health verification/)).toBeVisible();
+ page.once("dialog",d=>d.dismiss());await button.click();expect(calls).toHaveLength(0);
+ page.once("dialog",d=>d.accept());await button.click();await expect(page.getByRole("alert").filter({hasText:"Monitoring recovery no longer eligible"})).toBeVisible();expect(calls).toEqual([{confirmed:true}]);
+ reject=false;
+ page.once("dialog",d=>d.accept());await button.click();await expect(button).toBeDisabled();await expect.poll(()=>calls.length).toBe(2);release();await expect(page.getByRole("heading",{name:"resolved",exact:true})).toBeVisible();
+ await expect(page.locator(".enterprise-list").getByText("resolved",{exact:true})).toBeVisible();await expect(button).toHaveCount(0);expect(calls).toEqual([{confirmed:true},{confirmed:true}]);
+});
+
+for(const f of [{role:"viewer",status:"monitor_recovered",source:"external"},{role:"owner",status:"monitor_recovered",source:"external"},{role:"approver",status:"monitor_recovered",source:"external"},{role:"operator",status:"open",source:"external"},{role:"operator",status:"monitor_recovered",source:"demo"},{role:"operator",status:"monitor_recovered",source:"external",restricted:true}] as const){
+ test(`recovery confirm hidden for ${f.role} ${f.status} ${f.source}${"restricted" in f?" restricted":""}`,async({page})=>{
+  await recoveryFixture(page,f.role,f.status,f.source,"restricted" in f&&f.restricted);
+  if("restricted" in f)await expect(page.getByText("Restricted metrics workspace",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Confirm monitoring recovery"})).toHaveCount(0);
+ });
+}
