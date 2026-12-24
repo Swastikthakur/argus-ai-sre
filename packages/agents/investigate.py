@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import TypedDict
 import httpx
@@ -14,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from datetime import datetime, timezone
 from argus import db
 from argus.knowledge import retrieve
-from argus.safety import SERVICES
+from argus.safety import SERVICES, FAULTS
 from packages.telemetry.collect import serial
 
 
@@ -146,7 +147,11 @@ def deterministic_hypotheses(evidence):
 
 
 def reserve_provider():
-    if os.getenv("ARGUS_PUBLIC_DEMO") != "1" and "ARGUS_DAILY_AI_CALLS" not in os.environ:
+    if (
+        os.getenv("ARGUS_PUBLIC_DEMO") != "1"
+        and os.getenv("ARGUS_PROVIDER") != "synthetic_fallback"
+        and "ARGUS_DAILY_AI_CALLS" not in os.environ
+    ):
         return True
     day = datetime.now(timezone.utc).date().isoformat()
     with db.Session() as s:
@@ -168,9 +173,79 @@ def reserve_provider():
 
 
 def provider_hypotheses(state, baseline):
-    if os.getenv("ARGUS_PROVIDER", "deterministic") in {"deterministic", "local_ollama"}:
+    provider = os.getenv("ARGUS_PROVIDER", "deterministic")
+    if provider in {"deterministic", "local_ollama"}:
         return baseline, {"provider": "deterministic", "tokens": 0, "estimated_cost": 0}
-    key = os.getenv("ARGUS_LLM_API_KEY")
+    if provider == "synthetic_fallback":
+        return synthetic_provider_chain(state, baseline)
+    return provider_attempt(
+        state,
+        baseline,
+        provider,
+        os.getenv("ARGUS_LLM_API_KEY"),
+        os.getenv("ARGUS_LLM_BASE_URL", "https://api.groq.com/openai/v1"),
+        os.getenv("ARGUS_LLM_MODEL", "openai/gpt-oss-120b"),
+    )
+
+
+def synthetic_provider_chain(state, baseline):
+    # The trial endpoint is for private developer evaluation, not public serving.
+    from argus.enterprise_models import OrganizationWorkspace
+
+    fallback = {"provider": "deterministic_fallback", "tokens": 0}
+    public = os.getenv("ARGUS_PUBLIC_DEMO") == "1"
+    evaluation = os.getenv("ARGUS_SYNTHETIC_EVALUATION") == "1" and not public
+    tenant = state.get("tenant")
+    if os.getenv("ARGUS_PRODUCTION") == "1" or not (public or evaluation) or not tenant:
+        return baseline, {**fallback, "error": "Synthetic provider chain unavailable outside isolated demo"}
+    with db.Session() as session:
+        if session.get(db.Workspace, tenant) is None or session.get(OrganizationWorkspace, tenant) is not None:
+            return baseline, {**fallback, "error": "Synthetic workspace required"}
+    # Do not expose arbitrary titles or other external payloads; the synthetic
+    # spans contain only server-generated service names, signal codes and timings.
+    for row in state.get("evidence", []):
+        if (
+            row.get("source")
+            or row.get("service") not in SERVICES
+            or row.get("code")
+            not in FAULTS.keys() | {"ok", "dependency_timeout", "upstream_error", "service_exception"}
+            or type(row.get("status")) is not int
+            or not 100 <= row["status"] <= 599
+            or type(row.get("duration_ms")) not in (int, float)
+            or not math.isfinite(row["duration_ms"])
+            or row["duration_ms"] < 0
+            or type(row.get("origin_error")) is not bool
+        ):
+            return baseline, {**fallback, "error": "Non-synthetic evidence rejected"}
+    sanitized = {**state, "deployments": [], "runbooks": []}
+    providers = [
+        ("openrouter", "ARGUS_OPENROUTER_API_KEY", "https://openrouter.ai/api/v1", "z-ai/glm-5.3:free"),
+    ]
+    if evaluation and os.getenv("ARGUS_NVIDIA_TRIAL_CONFIRMED") == "1":
+        providers.append(
+            (
+                "nvidia",
+                "ARGUS_NVIDIA_API_KEY",
+                "https://integrate.api.nvidia.com/v1",
+                "nvidia/nemotron-3-ultra-550b-a55b",
+            )
+        )
+    providers.append(("groq", "ARGUS_LLM_API_KEY", "https://api.groq.com/openai/v1", "openai/gpt-oss-120b"))
+    attempts = []
+    for provider, key_name, base_url, model in providers:
+        key = os.getenv(key_name)
+        if not key:
+            continue
+        hypotheses, usage = provider_attempt(sanitized, baseline, provider, key, base_url, model, chain=True)
+        attempts.append({"provider": provider, "model": model, "status": usage.get("error", "accepted")})
+        if usage["provider"] == provider:
+            return hypotheses, {**usage, "attempts": attempts}
+        if usage.get("error") in {"Public live-AI quota reached", "Unverified free cost or BYOK"}:
+            break
+    return baseline, {**fallback, "attempts": attempts, "error": "No eligible grounded response"}
+
+
+def provider_attempt(state, baseline, provider, key, base_url, model, *, chain=False):
     if not key:
         return baseline, {"provider": "deterministic_fallback", "tokens": 0, "error": "Provider key unavailable"}
     if not reserve_provider():
@@ -197,7 +272,7 @@ def provider_hypotheses(state, baseline):
         "schema": ProviderResult.model_json_schema(),
     }
     body = {
-        "model": os.getenv("ARGUS_LLM_MODEL", "openai/gpt-oss-120b"),
+        "model": model,
         "messages": [
             {
                 "role": "system",
@@ -249,15 +324,36 @@ def provider_hypotheses(state, baseline):
         body.pop("max_tokens", None)
         body["max_completion_tokens"] = 3000
         body["reasoning_effort"] = "low"
+    if chain and provider == "openrouter":
+        body.pop("response_format", None)
+        body["provider"] = {
+            "only": ["decart"],
+            "allow_fallbacks": False,
+            "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
+        }
+        body["reasoning"] = {"effort": "low"}
+    if chain and provider == "nvidia":
+        body.pop("response_format", None)  # Ultra does not support structured output.
+        body["max_tokens"] = 4000
     try:
-        with httpx.Client(timeout=30) as c:
+        with httpx.Client(timeout=20 if chain else 30) as c:
             r = c.post(
-                os.getenv("ARGUS_LLM_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/") + "/chat/completions",
+                base_url.rstrip("/") + "/chat/completions",
                 headers={"Authorization": "Bearer " + key},
                 json=body,
             )
             r.raise_for_status()
             result = r.json()
+        if chain and provider == "openrouter":
+            usage = result.get("usage", {})
+            if type(usage.get("cost")) not in (int, float) or usage["cost"] != 0 or usage.get("is_byok") is not False:
+                return baseline, {
+                    "provider": "deterministic_fallback",
+                    "tokens": 0,
+                    "error": "Unverified free cost or BYOK",
+                }
+        if chain and result.get("model") != model:
+            return baseline, {"provider": "deterministic_fallback", "tokens": 0, "error": "Unexpected model"}
         model_result = ProviderResult.model_validate_json(result["choices"][0]["message"]["content"])
         valid_ids = {row["id"]: row for row in evidence}
         accepted = []
@@ -292,7 +388,8 @@ def provider_hypotheses(state, baseline):
         if baseline and accepted[0]["service"] != baseline[0]["service"]:
             accepted = [baseline[0]] + [x for x in accepted if x["service"] != baseline[0]["service"]]
         return accepted[:3], {
-            "provider": os.getenv("ARGUS_PROVIDER"),
+            "provider": provider,
+            "model": model,
             "tokens": result.get("usage", {}).get("total_tokens", 0),
             "estimated_cost": None,
         }
