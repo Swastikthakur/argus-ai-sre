@@ -49,7 +49,7 @@ def estimate_minor(approval: ApprovalManifest, runtime: RuntimeApproval) -> int:
     return (amount + PRICE_SCALE - 1) // PRICE_SCALE
 
 
-def build_injected_clients(
+def validate_runtime(
     *,
     config_path,
     approval_path,
@@ -60,16 +60,11 @@ def build_injected_clients(
     runtime_sha256,
     approval_sha256,
     lease_sha256,
-    session_factory,
     now,
     environment=None,
+    price_sha256=None,
 ):
-    """Contract test only: factory supplied externally; never import boto3 here.
-
-    A production operator must separately verify broker/profile files and TLS
-    trust. No automatic profile or endpoint fallback. Both clients receive
-    identical frozen temporary credentials, not independently refreshed ones.
-    """
+    """Offline runtime input validation, before any credential access."""
     try:
         if any(
             not isinstance(d, str) or not re.fullmatch(r"[0-9a-f]{64}", d)
@@ -81,6 +76,8 @@ def build_injected_clients(
         lease = ExecutionLease.model_validate(private_json(lease_path, lease_sha256))
         active(lease, stop_path, now)
         runtime = RuntimeApproval.model_validate(private_json(runtime_path, runtime_sha256))
+        if price_sha256 is not None and price_sha256 != runtime.price_evidence_sha256:
+            raise Blocked("Independent price evidence digest mismatch")
         evidence = private_json(price_evidence_path, runtime.price_evidence_sha256)
         if (
             not isinstance(evidence, dict)
@@ -149,6 +146,21 @@ def build_injected_clients(
             for key, value in env.items()
         ):
             raise Blocked("Unsafe ambient credential or endpoint configuration")
+        return approval, config, lease, runtime
+    except Blocked:
+        raise
+    except Exception:
+        raise Blocked("Runtime adapter preparation refused") from None
+
+
+def build_injected_clients(
+    *,
+    session_factory,
+    **arguments,
+):
+    """Contract adapter; production must supply an independently controlled factory."""
+    try:
+        approval, config, lease, runtime = validate_runtime(**arguments)
         session = session_factory(profile_name=runtime.profile_name, region_name=runtime.region)
         if session.profile_name != runtime.profile_name or session.region_name != runtime.region:
             raise Blocked("Unexpected credential session")

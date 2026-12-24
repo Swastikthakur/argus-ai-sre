@@ -280,6 +280,7 @@ def guarded_once(
     cloudwatch,
     clock=time.time,
     result_envelope=False,
+    journal_identity=None,
 ):
     """One injected identity check and at most one injected metrics request.
 
@@ -307,6 +308,9 @@ def guarded_once(
         source = hashlib.sha256(config.source_account_id.encode()).hexdigest()
         count = approval.metric_queries_per_poll
         fd = open_journal(journal_path)
+        info = os.fstat(fd)
+        if journal_identity is not None and (info.st_dev, info.st_ino) != journal_identity:
+            raise Blocked("Canonical journal identity mismatch")
         rows = read_journal(fd)
         now = clock()
         active(lease, stop_path, now)
