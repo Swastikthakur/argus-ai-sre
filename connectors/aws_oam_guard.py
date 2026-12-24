@@ -6,6 +6,7 @@ monitoring and explicit activation review are not provided here.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime
 import fcntl
 import hashlib
@@ -239,6 +240,33 @@ def filter_metrics(config, plan, response):
     ]
 
 
+@dataclass(frozen=True)
+class GuardedPollResult:
+    """Trusted in-process envelope, not an external authentication token."""
+
+    end: int
+    approval_sha256: str
+    lease_sha256: str
+    rows_json: bytes
+    binding_sha256: str
+
+    def _digest(self):
+        prefix = f"{self.end}:{self.approval_sha256}:{self.lease_sha256}:".encode()
+        return hashlib.sha256(prefix + self.rows_json).hexdigest()
+
+    def rows(self):
+        if not hmac.compare_digest(self._digest(), self.binding_sha256):
+            raise Blocked("Guarded result binding mismatch")
+        return json.loads(self.rows_json, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def _bound_result(plan, rows, approval_sha256, lease_sha256):
+    end = int(plan["EndTime"].timestamp())
+    raw = json.dumps(rows, separators=(",", ":"), allow_nan=False).encode()
+    envelope = GuardedPollResult(end, approval_sha256, lease_sha256, raw, "")
+    return GuardedPollResult(end, approval_sha256, lease_sha256, raw, envelope._digest())
+
+
 def guarded_once(
     *,
     config_path,
@@ -251,6 +279,7 @@ def guarded_once(
     sts,
     cloudwatch,
     clock=time.time,
+    result_envelope=False,
 ):
     """One injected identity check and at most one injected metrics request.
 
@@ -312,7 +341,8 @@ def guarded_once(
         response = cloudwatch.get_metric_data(**plan)
         # A stop or expiry during the request discards even a valid response.
         active(lease, stop_path, clock())
-        return filter_metrics(config, plan, response)
+        rows = filter_metrics(config, plan, response)
+        return _bound_result(plan, rows, approval_sha256, lease_sha256) if result_envelope else rows
     except Blocked:
         raise
     except Exception:
