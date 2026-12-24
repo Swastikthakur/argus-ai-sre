@@ -48,6 +48,7 @@ from packages.remediation.actions import decide, emergency_stop, verify_recovery
 from argus.enterprise import router as enterprise_router
 from argus.browser_auth import router as browser_auth_router
 from argus.declared_topology import router as topology_router
+from argus.business_context import router as business_context_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
 from argus.recovery_evidence import router as recovery_review_router
@@ -77,6 +78,7 @@ for router in (
     security_router,
     browser_auth_router,
     topology_router,
+    business_context_router,
 ):
     app.include_router(router)
 app.add_middleware(RequestBodyLimit)
@@ -202,6 +204,7 @@ def incident_dict(i):
     # Additive/read-only field; historical records without a new assessment
     # deliberately remain unassessed, not retrospectively labelled.
     result["causal_assessment"] = (i.usage or {}).get("causal_assessment")
+    result["business_context"] = (i.usage or {}).get("business_context")
     return result
 
 
