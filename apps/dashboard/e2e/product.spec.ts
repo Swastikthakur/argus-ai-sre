@@ -1,4 +1,9 @@
-import {test,expect} from "@playwright/test";
+import {test,expect,type Page} from "@playwright/test";
+
+async function expectNoHorizontalOverflow(page:Page){
+ const dimensions=await page.evaluate(()=>({width:document.documentElement.scrollWidth,viewport:window.innerWidth,contentWidth:document.documentElement.clientWidth,offenders:Array.from(document.querySelectorAll("body *")).map(el=>({tag:el.tagName,className:el.getAttribute("class"),right:Math.round(el.getBoundingClientRect().right),left:Math.round(el.getBoundingClientRect().left)})).filter(el=>el.right>window.innerWidth+1||el.left< -1).slice(0,12)}));
+ expect(dimensions.width,`Horizontal overflow: ${JSON.stringify(dimensions)}`).toBeLessThanOrEqual(dimensions.viewport);
+}
 
 test("landing separates product and public laboratory; public console never asks for credentials", async ({page})=>{
  await page.goto("/");
@@ -9,7 +14,7 @@ test("landing separates product and public laboratory; public console never asks
  await expect(page.getByRole("heading",{name:"Connect your own infrastructure"})).toBeVisible();
  await expect(page.getByLabel("OIDC access token")).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
- expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+ await expectNoHorizontalOverflow(page);
 });
 
 test("enterprise console verifies identity and attaches selected workspace to inventory requests",async({page})=>{
@@ -105,4 +110,55 @@ test("incident console distinguishes an evidence-backed candidate from insuffici
  await page.getByText("Causal assessment citations",{exact:true}).click();
  await expect(page.locator("code").filter({hasText:/^a$/})).toBeVisible();
  await expect(page.getByRole("button",{name:"approve",exact:true})).toHaveCount(0);
+});
+
+test("restricted metric values clearly retain recorded observation time and unknown freshness",async({page})=>{
+ const last=Math.floor(Date.now()/1000)-7200;
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production",restricted_metrics_only:true}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"test-viewer",can_create_organization:false,organizations:[{id:"org",name:"Fixture",role:"viewer",workspaces:[{id:"ws",name:"Fixture",environment:"production",role:"viewer"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[{namespace:"metrics-pilot",service:"resource-01",last_seen:last,metadata:{resource_type:"ecs",metrics:{CPUUtilization:12},missing:["MemoryUtilization"]}}]}));
+ await page.route("**/backend/v1/monitor/policies",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/signals?**",r=>r.fulfill({json:[]}));
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();await page.getByRole("button",{name:"Metrics",exact:true}).click();
+ await expect(page.getByRole("heading",{name:"Last recorded resource metrics"})).toBeVisible();
+ await expect(page.getByText("Historical observation · freshness not evaluated",{exact:true})).toBeVisible();
+ await expect(page.getByText(/Last observed:.*2 hr ago/)).toBeVisible();
+ await expect(page.getByText("Unknown (missing from recorded sample): MemoryUtilization",{exact:true})).toBeVisible();
+ await expect(page.getByText("Recorded value",{exact:true})).toBeVisible();
+});
+
+test("public marketing and demo entry fit mobile and preserve keyboard controls",async({page})=>{
+ await page.setViewportSize({width:390,height:844});await page.goto("/");
+ await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();
+ await expect(page.getByText("Architecture illustration · not live telemetry",{exact:true})).toBeVisible();
+ await expectNoHorizontalOverflow(page);
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:true,production:false,mode:"embedded",provider:"deterministic"}}));
+ await page.getByRole("link",{name:"Try Demo"}).first().click();
+ await expect(page.getByRole("button",{name:"Launch laboratory"})).toBeEnabled();
+ await expectNoHorizontalOverflow(page);
+});
+
+test("loading is request-driven, branded, and never offers public credentials while awaiting config",async({page})=>{
+ let finish!:()=>void;const gate=new Promise<void>(resolve=>{finish=resolve});
+ await page.route("**/backend/v1/config",async r=>{await gate;return r.fulfill({json:{public:true,production:false,mode:"public-demo"}})});
+ await page.goto("/console");
+ await expect(page.getByRole("status").filter({hasText:"Verifying installation mode"})).toBeVisible();
+ await expect(page.locator(".argus-skeleton[aria-busy=true]")).toBeVisible();
+ await expect(page.getByLabel("OIDC access token")).toHaveCount(0);
+ finish();await expect(page.getByRole("heading",{name:"Connect your own infrastructure"})).toBeVisible();
+ await expect(page.locator(".argus-skeleton")).toHaveCount(0);
+});
+
+test("black and pink ARGUS identity is consistent and respects reduced motion",async({page})=>{
+ await page.emulateMedia({reducedMotion:"reduce"});await page.goto("/");
+ await expect(page.locator(".product-brand .argus-mark")).toBeVisible();
+ await expect(page.getByText("Architecture illustration · not live telemetry",{exact:true})).toBeVisible();
+ await expect(page.locator(".preview-route")).toHaveCount(2);
+ await expect(page.locator(".hero-light")).toHaveAttribute("aria-hidden","true");
+ expect(await page.locator(".hero-light").evaluate(el=>getComputedStyle(el).overflowX)).toBe("hidden");
+ const style=await page.evaluate(()=>{const root=document.querySelector(".product")!,button=document.querySelector(".product-actions .product-button")!;return {canvas:getComputedStyle(root).backgroundColor,accent:getComputedStyle(button).backgroundColor,ink:getComputedStyle(button).color,motion:getComputedStyle(document.querySelector(".product-preview")!).animationName}});
+ expect(style).toEqual({canvas:"rgb(0, 0, 0)",accent:"rgb(255, 61, 170)",ink:"rgb(0, 0, 0)",motion:"none"});
+ for(const width of [1024,768,390]){await page.setViewportSize({width,height:844});await expectNoHorizontalOverflow(page)}
 });

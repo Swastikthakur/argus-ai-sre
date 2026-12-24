@@ -1,6 +1,7 @@
 "use client";
 import {useEffect,useState,type FormEvent} from "react";
 import {request} from "../api";
+import {ArgusLoading,Skeleton} from "../../components/brand";
 type Target={id:string;namespace:string;deployment:string;container:string;enabled:boolean;policy:{allowed_images:string[];min_replicas:number;max_replicas:number}};
 type Action={id:string;target_id:string;request:{action:string;replicas?:number;image?:string;incident_id?:string};status:string;plan:Record<string,unknown>|null;plan_hash:string|null;result:Record<string,unknown>|null};
 type Incident={id:string;namespace:string;service:string;source:string;title:string;status:string};
@@ -19,7 +20,7 @@ export default function Staging({token,workspace,role}:{token:string;workspace:s
  return <section><span className="product-kicker">STAGING ONLY · EXPLICIT AUTHORIZATION</span><h2>Controlled Kubernetes remediation</h2><p>Enroll only an explicitly authorized disposable staging workload. The action connector performs a dry-run before an independent approver can accept the exact plan. A successful rollout does not establish application health or close an SLO alert.</p>
  <button className="secondary" disabled={busy||loading} onClick={load}>Refresh action state</button>
  {error&&<div className="enterprise-alert" role="alert">{error}</div>}
- {loading?<p>Checking remediation configuration…</p>:!available?<div className="enterprise-info">Remediation is unavailable in this installation or workspace. It must be explicitly enabled by the deployment administrator; no actions can be submitted.</div>:<>
+ {busy&&<ArgusLoading inline label="Updating staging actions"/>}{loading?<Skeleton label="Checking remediation configuration" kind="list"/>:!available?<div className="enterprise-info">Remediation is unavailable in this installation or workspace. It must be explicitly enabled by the deployment administrator; no actions can be submitted.</div>:<>
  {credential&&<div className="enterprise-info"><strong>One-time staging connector token</strong><p>Use the dedicated secret store. This value is retained only until dismissed or the workspace changes.</p><input type={reveal?"text":"password"} aria-label="Staging connector token" readOnly value={credential}/><div className="enterprise-actions"><button className="secondary" onClick={()=>setReveal(v=>!v)}>{reveal?"Hide":"Reveal"}</button><button className="secondary" onClick={()=>{setCredential("");setReveal(false)}}>Dismiss token</button></div></div>}
  {operator&&<details className="enterprise-onboarding"><summary>Enroll authorized target</summary><form className="enterprise-form" onSubmit={submit(async()=>{const r=await api<{connector_token:string}>("/v1/staging/targets",{namespace:ns,deployment,container,allowed_images:images.split("\n").map(v=>v.trim()).filter(Boolean),min_replicas:min,max_replicas:max});setCredential(r.connector_token);setReveal(false);setNs("");setDeployment("");setContainer("");setImages("")})}>
  <div className="enterprise-grid"><label>Namespace<input required value={ns} onChange={e=>setNs(e.target.value)}/></label><label>Deployment<input required value={deployment} onChange={e=>setDeployment(e.target.value)}/></label><label>Container<input required value={container} onChange={e=>setContainer(e.target.value)}/></label></div>
