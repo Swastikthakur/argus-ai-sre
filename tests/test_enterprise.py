@@ -477,7 +477,7 @@ def test_observed_topology_uses_targeted_tenant_evidence(enterprise):
 
 
 @pytest.mark.parametrize("enterprise", ["restricted"], indirect=True)
-def test_observed_topology_forbidden_in_restricted_profile(enterprise):
+def test_observed_topology_is_read_only_in_restricted_profile(enterprise):
     client, headers = enterprise
     result = client.post(
         "/v1/enterprise/organizations",
@@ -486,7 +486,35 @@ def test_observed_topology_forbidden_in_restricted_profile(enterprise):
     )
     assert result.status_code == 201
     ws = result.json()["workspaces"][0]["id"]
-    assert client.get("/v1/monitor/topology/observed", headers=headers("alice", ws)).status_code == 403
+    path = "/v1/monitor/topology/observed"
+    response = client.get(path, headers=headers("alice", ws))
+    assert response.status_code == 200
+    assert response.json()["nodes"] == []
+    assert response.json()["dependencies"] == "unknown"
+    assert response.headers["cache-control"] == "no-store"
+    assert client.get(path, headers=headers("other-owner", ws)).status_code == 403
+    declared = "/v1/monitor/topology/declared"
+    assert client.get(declared, headers=headers("alice", ws)).status_code == 403
+    assert client.post(declared, headers=headers("alice", ws), json={"nodes": [], "edges": []}).status_code == 403
+    # Real API ingestion and authorized read, not a mocked graph.
+    connector = client.post("/v1/infrastructure/connectors", headers=headers("alice", ws),
+                            json={"name": "metrics-collector", "environment": "metrics-pilot"})
+    assert connector.status_code == 201, connector.text
+    token = connector.json()["token"]
+    now = db.now()
+    fixture = {"source": "cloudwatch", "kind": "inventory", "namespace": "metrics-pilot",
+               "service": "resource-01", "external_id": "a" * 64, "observed": now,
+               "payload": {"resource_type": "ecs", "metrics": {"CPUUtilization": 12, "MemoryUtilization": 25}, "missing": []}}
+    ingest = client.post("/v1/monitor/ingest", headers={"Authorization": "Bearer " + token},
+                         json={"signals": [fixture]})
+    assert ingest.status_code == 200, ingest.text
+    result = client.get(path, headers=headers("alice", ws))
+    graph = result.json()
+    assert graph["nodes"][0]["service"] == "resource-01"
+    assert graph["edges"] == []
+    assert "trace_count" not in result.text and fixture["external_id"] not in result.text
+    assert "CPUUtilization" not in result.text
+
 
 
 def test_observed_topology_marks_ambiguous_and_bounded_evidence(enterprise, monkeypatch):

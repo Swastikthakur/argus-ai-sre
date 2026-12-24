@@ -3,9 +3,11 @@
 import re
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, tuple_
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from argus import business_context, db, restricted_metrics
+from argus.restricted_topology import numeric_snapshot
 from argus.declared_topology_models import DeclaredTopology
 from argus.production import NAME, ensure_configured
 from argus.safety import actor, operator
@@ -55,6 +57,8 @@ class Graph(BaseModel):
 
 @router.get("/declared")
 def show(tenant=Depends(actor)):
+    if restricted_metrics.enabled():
+        raise HTTPException(403, "Declared topology unavailable in restricted metrics mode")
     with db.Session() as session:
         row = session.get(DeclaredTopology, tenant)
         return {
@@ -66,6 +70,8 @@ def show(tenant=Depends(actor)):
 
 @router.post("/declared")
 def replace_graph(data: Graph, tenant=Depends(operator)):
+    if restricted_metrics.enabled():
+        raise HTTPException(403, "Declared topology unavailable in restricted metrics mode")
     with db.Session() as session:
         # Lock workspace so simultaneous imports cannot race or cross tenant boundaries.
         session.get(db.Workspace, tenant, with_for_update=True)
@@ -105,7 +111,7 @@ def error_span(row):
 def observed(tenant=Depends(actor)):
     """Return bounded topology evidence without raw signal payloads."""
     if restricted_metrics.enabled():
-        raise HTTPException(403, "Topology unavailable in restricted metrics mode")
+        return JSONResponse(numeric_snapshot(tenant), headers={"Cache-Control": "no-store"})
     now = db.now()
     since = now - TRACE_LOOKBACK_SECONDS
     with db.Session() as session:
