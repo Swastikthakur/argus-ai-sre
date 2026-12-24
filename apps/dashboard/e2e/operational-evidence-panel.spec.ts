@@ -39,6 +39,7 @@ test("operational evidence is requested only for chosen resource on demand, and 
  await expect(panel.getByRole("heading",{name:"0%",exact:true})).toBeVisible();
  await expect(panel.getByRole("img",{name:/CPU usage hourly median and observed minimum to maximum/})).toBeVisible();
  await expect(panel.getByText("Deviation candidate",{exact:true})).toBeVisible();
+ await expect(panel.getByText(/Reference hour .* UTC median/)).toBeVisible();
  await expect(panel.getByText("No numeric value in latest valid snapshot",{exact:true})).toBeVisible();
  await expect(panel.getByText("The baseline has zero measured variation; a robust comparison is not defined.")).toBeVisible();
  await expect(panel.getByText("Business outcomes and causes are not observable",{exact:false})).toBeVisible();
@@ -75,4 +76,48 @@ test("incomplete scans suppress comparisons even if fields included; failed read
  mode="error";await panel.getByRole("button",{name:"Refresh evidence"}).click();
  await expect(panel.getByText("Operational evidence is unavailable. Retry this selected resource.")).toBeVisible();
  await expect(panel.getByRole("img")).toHaveCount(0);
+});
+
+test("malformed or duplicate UTC-hour rows stay off the chart and comparisons become unknown",async({page})=>{
+ await page.route("**/backend/v1/monitor/evidence/*",r=>{
+  const result=report("resource-01");
+  result.metrics.CPUUtilization.hourly_history=[
+   ...result.metrics.CPUUtilization.hourly_history,
+   {hour_start:now-120+3600,samples:3,median:999,minimum:999,maximum:999,complete_hour:true},
+   {hour_start:now-121,samples:1,median:888,minimum:888,maximum:888,complete_hour:true},
+   {...hours[0],median:777,minimum:777,maximum:777},
+  ];
+  return r.fulfill({json:result});
+ });
+ await enter(page);const panel=page.getByRole("region",{name:"Operational evidence"});
+ await panel.getByRole("button",{name:"Analyze selected resource"}).click();
+ await expect(panel.getByText("Some hourly observations could not be validated and were omitted.",{exact:false})).toBeVisible();
+ await expect(panel.getByText("Deviation candidate",{exact:true})).toHaveCount(0);
+ await panel.getByText("Hourly numeric table",{exact:true}).first().click();
+ const table=panel.getByRole("table",{name:"CPU usage, UTC hours"});
+ await expect(table.getByText("999%")).toHaveCount(0);
+ await expect(table.getByText("888%")).toHaveCount(0);
+ await expect(table.getByText("777%")).toHaveCount(0);
+ await expect(table.getByRole("row")).toHaveCount(hours.length);
+});
+
+test("changing selected resource during evidence request cancels stale read and does not show old evidence",async({page})=>{
+ let requested=0,canceled=0;
+ page.on("requestfailed",r=>{if(r.url().includes("/monitor/evidence/resource-01"))canceled++});
+ await page.route("**/backend/v1/monitor/evidence/*",async r=>{
+  requested++;
+  const resource=new URL(r.request().url()).pathname.split("/").pop()!;
+  if(resource==="resource-01"){await new Promise(resolve=>setTimeout(resolve,1000));try{await r.fulfill({json:report(resource)})}catch{}return;}
+  return r.fulfill({json:report(resource)});
+ });
+ await enter(page);const panel=page.getByRole("region",{name:"Operational evidence"});
+ await panel.getByRole("button",{name:"Analyze selected resource"}).click();
+ await expect.poll(()=>requested).toBe(1);
+ await page.getByLabel("Choose resource").selectOption("metrics-pilot/resource-02");
+ await expect.poll(()=>canceled).toBe(1);
+ await expect(panel.getByRole("button",{name:"Analyze selected resource"})).toBeEnabled();
+ await expect(panel.getByText("Deviation candidate",{exact:true})).toHaveCount(0);
+ await panel.getByRole("button",{name:"Analyze selected resource"}).click();
+ await expect(panel.getByText("Deviation candidate",{exact:true})).toBeVisible();
+ expect(requested).toBe(2);
 });

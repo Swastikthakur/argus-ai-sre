@@ -41,7 +41,8 @@ const reasons:Record<string,string>={
 };
 const finite=(v:unknown):v is number=>typeof v==="number"&&Number.isFinite(v);
 const nonnegative=(v:unknown):v is number=>finite(v)&&v>=0;
-const timestamp=(n:number|null)=>finite(n)&&n>0?new Date(n*1000).toLocaleString():"Unknown";
+const utcTime=(n:unknown):n is number=>finite(n)&&n>=0&&n*1000<=8.64e15;
+const timestamp=(n:number|null)=>utcTime(n)&&n>0?new Date(n*1000).toLocaleString():"Unknown";
 const hourText=(n:number)=>new Date(n*1000).toISOString().slice(0,16).replace("T"," ")+" UTC";
 const age=(n:number|null)=>!nonnegative(n)?"Unknown":n<60?"Less than a minute":n<3600?Math.floor(n/60)+" min":n<86400?Math.floor(n/3600)+" hr":Math.floor(n/86400)+" days";
 function value(n:unknown,unit:string){
@@ -53,7 +54,14 @@ function value(n:unknown,unit:string){
 }
 function coverageText(coverage:Coverage){return coverage&&nonnegative(coverage.occupied_hours)&&nonnegative(coverage.possible_hour_buckets)?coverage.occupied_hours+" / "+coverage.possible_hour_buckets+" occupied hour buckets":"Unknown coverage"}
 function reasonText(reason:unknown){return typeof reason==="string"?reasons[reason]??"Evidence does not support this comparison.":"Evidence does not support this comparison."}
-function validHours(rows:Hour[]){return Array.isArray(rows)?rows.filter(row=>row&&nonnegative(row.hour_start)&&nonnegative(row.samples)&&row.samples>0&&nonnegative(row.minimum)&&nonnegative(row.median)&&nonnegative(row.maximum)&&row.minimum<=row.median&&row.median<=row.maximum).sort((a,b)=>a.hour_start-b.hour_start).slice(0,169):[]}
+function alignedHour(n:unknown):n is number{return utcTime(n)&&Number.isInteger(n)&&n%3600===0}
+function validHours(rows:Hour[],start:number,end:number){
+ if(!Array.isArray(rows)||rows.length>169)return {points:[] as Hour[],invalid:true};
+ const counts=new Map<number,number>();
+ for(const h of rows)if(h&&alignedHour(h.hour_start))counts.set(h.hour_start,(counts.get(h.hour_start)??0)+1);
+ const points=rows.filter(row=>row&&alignedHour(row.hour_start)&&counts.get(row.hour_start)===1&&row.hour_start<end&&row.hour_start+3600>start&&Number.isSafeInteger(row.samples)&&row.samples>0&&typeof row.complete_hour==="boolean"&&row.complete_hour===(row.hour_start>=start&&row.hour_start+3600<=end)&&nonnegative(row.minimum)&&nonnegative(row.median)&&nonnegative(row.maximum)&&row.minimum<=row.median&&row.median<=row.maximum).sort((a,b)=>a.hour_start-b.hour_start).slice(0,169);
+ return {points,invalid:rows.length!==points.length};
+}
 function HourlyChart({hours,start,end,description}:{hours:Hour[];start:number;end:number;description:MetricDescription}){
  if(!hours.length)return <p className={styles.empty}>No numeric hourly observations for this metric.</p>;
  const low=Math.min(...hours.map(h=>h.minimum)),high=Math.max(...hours.map(h=>h.maximum));
@@ -71,31 +79,32 @@ function HourlyChart({hours,start,end,description}:{hours:Hour[];start:number;en
  </svg><div className={styles.chartLabel}><span>{value(low,description.unit)}</span><span>{hourText(first)} to {hourText(last)}</span></div><div className={styles.chartLegend}><span><i/> Median</span><span><i/> Observed min–max</span><span>Hollow marker = partial hour</span><span>Gaps = no numeric observations</span></div></>
 }
 function MetricCard({id,metric,report}:{id:string;metric:Metric;report:Report}){
- const description=definitions[id],hours=validHours(metric.hourly_history);
- const trend=metric.trend,baseline=metric.baseline,incomplete=report.scan_truncated||report.invalid_rows>0||report.conflicting_timestamps>0;
- const compared=!incomplete&&trend?.status==="descriptive"&&finite(trend.earlier_hour_median)&&finite(trend.later_hour_median)&&finite(trend.difference);
- const robust=!incomplete&&(baseline?.status==="outside_observed_band"||baseline?.status==="within_observed_band")&&finite(baseline.reference_median)&&finite(baseline.baseline_median)&&finite(baseline.robust_score);
+ const description=definitions[id],validated=validHours(metric.hourly_history,report.window_start,report.window_end),hours=validated.points;
+ const trend=metric.trend,baseline=metric.baseline,incomplete=report.scan_truncated||report.invalid_rows>0||report.conflicting_timestamps>0||validated.invalid;
+ const compared=!incomplete&&trend?.status==="descriptive"&&finite(trend.earlier_hour_median)&&finite(trend.later_hour_median)&&finite(trend.difference)&&trend.earlier_hours>=4&&trend.later_hours>=4;
+ const robust=!incomplete&&(baseline?.status==="outside_observed_band"||baseline?.status==="within_observed_band")&&finite(baseline.reference_median)&&finite(baseline.baseline_median)&&finite(baseline.robust_score)&&baseline.baseline_hours>=12&&alignedHour(baseline.reference_hour)&&hours.some(h=>h.complete_hour&&h.samples>=2&&h.hour_start===baseline.reference_hour&&h.median===baseline.reference_median);
  return <article className={styles.metric}><div className={styles.metricHeader}><div><small>{description.label}</small><h4>{value(metric.latest_valid_snapshot_value,description.unit)}</h4><p>{nonnegative(metric.latest_valid_snapshot_value)?"Latest valid snapshot value":"No numeric value in latest valid snapshot"}</p></div><span className={styles.badge}>{coverageText(metric.coverage)}</span></div>
  <p>{description.explanation}</p>
  <div className={styles.meta}><div><small>Last available numeric value</small><strong>{value(metric.last_numeric_value,description.unit)}</strong><span>{timestamp(metric.last_numeric_at)} · {age(metric.last_numeric_age_seconds)} old at report time</span></div><div><small>Missing snapshots</small><strong>{nonnegative(metric.missing_snapshots)?metric.missing_snapshots:"Unknown"}</strong><span>{nonnegative(metric.coverage?.observed_snapshots)?metric.coverage.observed_snapshots:"Unknown"} numeric snapshots</span></div></div>
+ {validated.invalid&&<p className={styles.warning} role="status">Some hourly observations could not be validated and were omitted. Comparisons are unknown.</p>}
  <HourlyChart hours={hours} start={report.window_start} end={report.window_end} description={description}/>
  <div className={styles.comparison}><strong>Change over the window</strong>{compared?<p>Earlier-hour median {value(trend.earlier_hour_median,description.unit)}; later-hour median {value(trend.later_hour_median,description.unit)}; difference {value(trend.difference,description.unit)}. Descriptive, not a forecast or significance test.</p>:<p>{incomplete?"Incomplete evidence; comparison unknown.":reasonText(trend?.status==="unknown"?trend.reason:null)}</p>}
- <strong>Comparison with recent baseline</strong>{robust?<p><span className={styles.band} data-outside={baseline.status==="outside_observed_band"}>{baseline.status==="outside_observed_band"?"Deviation candidate":"Within observed band"}</span> Reference hour median {value(baseline.reference_median,description.unit)} versus baseline median {value(baseline.baseline_median,description.unit)} from {baseline.baseline_hours} eligible hours. This is a nonseasonal descriptive comparison, not a health or cause assessment.</p>:<p>{incomplete?"Incomplete evidence; comparison unknown.":reasonText(baseline?.status==="unknown"?baseline.reason:null)}</p>}</div>
+ <strong>Comparison with recent baseline</strong>{robust?<p><span className={styles.band} data-outside={baseline.status==="outside_observed_band"}>{baseline.status==="outside_observed_band"?"Deviation candidate":"Within observed band"}</span> Reference hour {hourText(baseline.reference_hour)} median {value(baseline.reference_median,description.unit)} versus baseline median {value(baseline.baseline_median,description.unit)} from {baseline.baseline_hours} eligible hours. This is a nonseasonal descriptive comparison, not a health or cause assessment.</p>:<p>{incomplete?"Incomplete evidence; comparison unknown.":reasonText(baseline?.status==="unknown"?baseline.reason:null)}</p>}</div>
  {hours.length>0&&<details><summary>Hourly numeric table</summary><div className={styles.tableWrap}><table><caption>{description.label}, UTC hours</caption><thead><tr><th scope="col">UTC hour</th><th scope="col">Samples</th><th scope="col">Median</th><th scope="col">Min</th><th scope="col">Max</th></tr></thead><tbody>{hours.map(h=><tr key={h.hour_start}><th scope="row">{hourText(h.hour_start)}{h.complete_hour?"":" (partial)"}</th><td>{h.samples}</td><td>{value(h.median,description.unit)}</td><td>{value(h.minimum,description.unit)}</td><td>{value(h.maximum,description.unit)}</td></tr>)}</tbody></table></div></details>}</article>
 }
 export default function OperationalEvidencePanel({token,workspace,resource}:{token:string;workspace:string;resource:string}){
  const [range,setRange]=useState(24),[report,setReport]=useState<Report|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
- const active=useRef(true),pending=useRef(false);
- useEffect(()=>{active.current=true;return()=>{active.current=false}},[]);
+ const active=useRef(true),pending=useRef(false),controller=useRef<AbortController|null>(null);
+ useEffect(()=>{active.current=true;return()=>{active.current=false;controller.current?.abort();}},[]);
  const load=async()=>{
-  if(pending.current)return;pending.current=true;setLoading(true);setReport(null);setError("");
+  if(pending.current)return;pending.current=true;const read=new AbortController();controller.current=read;setLoading(true);setReport(null);setError("");
   try{
-   const result=await request<Report>("/v1/monitor/evidence/"+encodeURIComponent(resource)+"?hours="+range,token,undefined,workspace);
-   if(!active.current)return;
-   if(result?.resource!==resource||!finite(result.window_start)||!finite(result.window_end)||result.window_end<result.window_start||!result.coverage||!result.metrics||!["observed","unknown"].includes(result.status))throw new Error("Unexpected evidence schema");
+   const result=await request<Report>("/v1/monitor/evidence/"+encodeURIComponent(resource)+"?hours="+range,token,undefined,workspace,undefined,read.signal);
+   if(!active.current||read.signal.aborted)return;
+   if(result?.resource!==resource||!utcTime(result.window_start)||!utcTime(result.window_end)||result.window_end<result.window_start||result.window_end-result.window_start>range*3600+1||!result.coverage||!result.metrics||!["observed","unknown"].includes(result.status))throw new Error("Unexpected evidence schema");
    setReport(result);
-  }catch(e){if(active.current&&!(e instanceof SessionExpiredError))setError("Operational evidence is unavailable. Retry this selected resource.");}
-  finally{pending.current=false;if(active.current)setLoading(false);}
+  }catch(e){if(active.current&&!read.signal.aborted&&!(e instanceof SessionExpiredError))setError("Operational evidence is unavailable. Retry this selected resource.");}
+  finally{if(controller.current===read){controller.current=null;pending.current=false;if(active.current)setLoading(false);}}
  };
  const shown=report?.status==="observed"?Object.entries(report.metrics).filter(([name,m])=>Object.hasOwn(definitions,name)&&m&&typeof m==="object"):[];
  return <section className={styles.panel} aria-label="Operational evidence">

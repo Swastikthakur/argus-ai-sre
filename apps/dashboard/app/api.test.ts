@@ -37,3 +37,21 @@ describe("enterprise session expiry",()=>{
   await expect(request("/v1/config")).rejects.toThrow("Unauthorized");expect(expired).not.toHaveBeenCalled();stop();
  });
 });
+
+describe("local view cancellation",()=>{
+ it("aborts the selected view request without expiring the authenticated session",async()=>{
+  const {watchSession}=await import("./api");const expired=vi.fn(),stop=watchSession("view-test-token",expired);
+  const local=new AbortController();
+  vi.stubGlobal("fetch",vi.fn((_url,options:RequestInit)=>new Promise<Response>((_resolve,reject)=>{options.signal?.addEventListener("abort",()=>reject(new DOMException("Aborted","AbortError")),{once:true});})));
+  const result=request("/v1/monitor/evidence/resource-01","view-test-token",undefined,"ws",undefined,local.signal);
+  local.abort();await expect(result).rejects.toHaveProperty("name","AbortError");
+  expect(expired).not.toHaveBeenCalled();stop();
+ });
+ it("keeps the session abort and 401 expiry behavior when a local signal is supplied",async()=>{
+  const {watchSession,SessionExpiredError}=await import("./api");const expired=vi.fn(),stop=watchSession("view-test-401",expired);
+  const local=new AbortController(),fetchMock=vi.fn().mockResolvedValue(new Response("Unauthorized",{status:401}));vi.stubGlobal("fetch",fetchMock);
+  await expect(request("/v1/monitor/evidence/resource-01","view-test-401",undefined,"ws",undefined,local.signal)).rejects.toBeInstanceOf(SessionExpiredError);
+  expect(expired).toHaveBeenCalledTimes(1);expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);expect(local.signal.aborted).toBe(false);stop();
+ });
+});
