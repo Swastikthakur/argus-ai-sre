@@ -15,7 +15,8 @@ from argus.security_models import RetentionPolicy
 # One-day safety margin. Physical erasure while an offline device sleeps requires operator action.
 RETENTION_DAYS = 29
 NAMESPACE = "metrics-pilot"
-RESOURCE = re.compile(r"resource-(?:0[1-9]|[12][0-9]|30)$")
+RESOURCE_ALIASES = tuple(f"resource-{i:02d}" for i in range(1, 31))
+RESOURCE = re.compile(r"(?:" + "|".join(RESOURCE_ALIASES) + r")$")
 ALARM = re.compile(r"alarm-(?:0[1-9]|[12][0-9]|30)$")
 DIGEST = re.compile(r"[0-9a-f]{64}$")
 CONNECTOR_NAME = "metrics-collector"

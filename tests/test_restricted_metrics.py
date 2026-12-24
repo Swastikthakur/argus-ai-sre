@@ -11,6 +11,7 @@ from sqlalchemy import select
 from argus import db, production, restricted_metrics as rm, security_controls as retention
 from argus.security_models import RetentionPolicy
 from argus import infrastructure
+from argus.restricted_topology import numeric_snapshot
 from argus.connector_models import ManagedConnector
 
 
@@ -144,6 +145,48 @@ class RestrictedMetricsTests(unittest.TestCase):
         infrastructure.rotate(self.connector["id"], Response(), self.tenant)
         with self.assertRaises(HTTPException):
             infrastructure.reader_ready(Response(), self.auth, self.tenant)
+
+    def test_numeric_topology_bounds_and_isolation(self):
+        now = db.now()
+        self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
+        self.ingest(self.tenant, production.Batch(signals=[
+            self.signal("a", observed=now-30),
+            self.signal("b", observed=now-20),
+            self.signal("c", kind="window", observed=now-10,
+                        payload={"window": "5m", "total": 10, "errors": 1, "scope": "alb_target_selected_requests"}),
+            self.signal("d", kind="window", service="resource-03",
+                        payload={"window": "5m", "total": 20, "errors": 0, "scope": "alb_target_selected_requests"}),
+            self.signal("e", service="resource-04", observed=now-86401),
+            self.signal("f", service="resource-05", observed=now+200),
+            self.signal("1", kind="alert", service="resource-06", payload={"alertname": "alarm-01", "status": "firing"}),
+        ]))
+        self.ingest(self.other, production.Batch(signals=[self.signal("a", service="resource-02")]))
+        graph = numeric_snapshot(self.tenant)
+        self.assertEqual([n["service"] for n in graph["nodes"]], ["resource-01", "resource-03"])
+        self.assertEqual(graph["nodes"][0]["evidence"][0]["last_seen"], now-20)
+        self.assertIsNone(graph["nodes"][1]["resource_type"])
+        self.assertEqual(graph["edges"], [])
+        self.assertEqual(graph["dependencies"], "unknown")
+        self.assertEqual([n["service"] for n in numeric_snapshot(self.other)["nodes"]], ["resource-02"])
+        rm.assert_clean()
+        # Simulate corrupt storage. Neither aliases nor invalid payloads can leak.
+        with db.Session() as session:
+            for service, digest, payload in [
+                ("raw-name", "7"*64, self.signal().payload),
+                ("resource-07", "8"*64, {"resource_type": "raw-name", "metrics": {}, "missing": []}),
+                ("resource-08", "raw-id", self.signal().payload),
+            ]:
+                session.add(db.ExternalSignal(tenant=self.tenant, namespace=rm.NAMESPACE,
+                    service=service, external_id=digest, source="cloudwatch", kind="inventory",
+                    observed=now, payload=payload))
+            session.commit()
+        self.assertEqual(numeric_snapshot(self.tenant)["nodes"], graph["nodes"])
+        with db.Session() as session:
+            session.query(db.ExternalSignal).filter(db.ExternalSignal.external_id.in_(["7"*64, "8"*64, "raw-id"])).delete()
+            session.commit()
+        rm.disconnect(self.tenant, confirm=True)
+        self.assertEqual(numeric_snapshot(self.tenant)["nodes"], [])
+        self.assertEqual(len(numeric_snapshot(self.other)["nodes"]), 1)
 
     def test_expired_hidden_and_pruned_disconnect_is_scoped(self):
         batch = production.Batch(signals=[self.signal()])

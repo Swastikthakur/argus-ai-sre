@@ -129,6 +129,36 @@ test("restricted metric values clearly retain recorded observation time and unkn
  await expect(page.getByText("Recorded value",{exact:true})).toBeVisible();
 });
 
+test("restricted numeric topology is automatically populated, read-only and clears unavailable evidence",async({page})=>{
+ const now=Math.floor(Date.now()/1000);
+ let state:"empty"|"data"|"denied"="empty",declared=0;
+ await page.route("**/backend/v1/config",r=>r.fulfill({json:{public:false,production:true,mode:"production",restricted_metrics_only:true}}));
+ await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
+ await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"test-operator",can_create_organization:false,organizations:[{id:"org",name:"Fixture",role:"operator",workspaces:[{id:"ws",name:"Fixture",environment:"production",role:"operator"}]}]}}));
+ await page.route("**/backend/v1/infrastructure/connectors",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ await page.route("**/backend/v1/monitor/topology/declared",r=>{declared++;return r.fulfill({status:403})});
+ await page.route("**/backend/v1/monitor/topology/observed",r=>{
+  expect(r.request().headers()["x-argus-workspace"]).toBe("ws");
+  expect(r.request().method()).toBe("GET");
+  if(state==="denied")return r.fulfill({status:403});
+  return r.fulfill({json:{provenance:"restricted-numeric-observations",as_of:now,since:now-86400,dependencies:"unknown",edges:[],nodes:state==="empty"?[]:[{namespace:"metrics-pilot",service:"resource-01",resource_type:"ecs",last_seen:now-120,evidence:[{source:"cloudwatch",kind:"inventory",last_seen:now-120}]}]}});
+ });
+ await page.goto("/console");await page.getByLabel("OIDC access token").fill("fixture-token");await page.getByRole("button",{name:"Verify identity"}).click();await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.getByText("No authorized observations in the current evidence window.")).toBeVisible();
+ state="data";await page.getByRole("button",{name:"Refresh topology"}).click();
+ await expect(page.getByText("Health unknown",{exact:true})).toBeVisible();
+ await expect(page.locator(".react-flow__node")).toHaveCount(1);
+ await expect(page.locator(".react-flow__edge")).toHaveCount(0);
+ await expect(page.getByText(/Dependencies are unknown/)).toBeVisible();
+ await expect(page.getByText("Import declared dependency map",{exact:true})).toHaveCount(0);
+ await expect(page.getByText(/Returned spans:/)).toHaveCount(0);
+ expect(declared).toBe(0);
+ state="denied";await page.getByRole("button",{name:"Refresh topology"}).click();
+ await expect(page.getByRole("alert").filter({hasText:"Topology unavailable. Refresh to retrieve authorized observations."})).toBeVisible();
+ await expect(page.getByText("resource-01",{exact:true})).toHaveCount(0);
+});
+
 test("public marketing and demo entry fit mobile and preserve keyboard controls",async({page})=>{
  await page.setViewportSize({width:390,height:844});await page.goto("/");
  await expect(page.getByRole("heading",{name:"Operate with evidence. Recover with control."})).toBeVisible();
