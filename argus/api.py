@@ -486,6 +486,7 @@ def analytics(tenant=Depends(actor)):
         investigation_rows = list(s.scalars(select(db.Investigation).where(db.Investigation.tenant == tenant)))
         resolved = [r for r in rows if r.recovered is not None]
         investigated = [r for r in rows if r.investigated is not None]
+        token_counts = [r.usage.get("tokens", 0) for r in investigation_rows]
         return {
             "incidents": len(rows),
             "open": sum(r.status not in ("resolved", "cancelled") for r in rows),
@@ -496,7 +497,7 @@ def analytics(tenant=Depends(actor)):
             "mean_recovery_seconds": sum(r.recovered - r.detected for r in resolved) / len(resolved)
             if resolved
             else None,
-            "tokens": sum(r.usage.get("tokens", 0) for r in investigation_rows),
+            "tokens": sum(token_counts) if all(type(x) is int and x >= 0 for x in token_counts) else None,
             "severity": {sev: sum(r.severity == sev for r in rows) for sev in ("P1", "P2", "P3")},
             "queue_depth": s.scalar(
                 select(func.count()).select_from(db.Job).where(db.Job.tenant == tenant, db.Job.status == "queued")

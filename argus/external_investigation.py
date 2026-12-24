@@ -460,7 +460,7 @@ def rank(state):
     state = apply_assessment(state)
     baseline = state["hypotheses"]
     fallback = {"provider": "deterministic_fallback", "tokens": 0, "live_hypotheses": 0}
-    if os.getenv("ARGUS_PROVIDER", "deterministic") in {"deterministic", "synthetic_fallback"}:
+    if os.getenv("ARGUS_PROVIDER", "deterministic") in {"deterministic", "synthetic_fallback", "local_evidence"}:
         return {**state, "usage": {"provider": "deterministic_read_only", "tokens": 0, "live_hypotheses": 0}}
     local = os.getenv("ARGUS_PROVIDER") == "local_ollama"
     key = os.getenv("ARGUS_LOCAL_MODEL_RELAY_TOKEN" if local else "ARGUS_LLM_API_KEY")
