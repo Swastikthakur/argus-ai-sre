@@ -1,6 +1,8 @@
 import {test,expect,type Page} from "@playwright/test";
 
-const now=Math.floor(Date.now()/1000/3600)*3600+120;
+const fixtureHour=Math.floor(Date.now()/1000/3600)*3600;
+// Keep the partial-hour fixture in the past, even in the first minute of the real UTC hour.
+const now=fixtureHour-3600+120;
 const latest=now-10;
 const coverage={observed_snapshots:27,occupied_hours:14,possible_hour_buckets:25};
 const hours=[
@@ -17,13 +19,16 @@ const report=(resource:string,h=24)=>({
  }
 });
 async function enter(page:Page){
+ // Exercise the exact hour-boundary failure without changing production freshness validation.
+ await page.clock.install({time:new Date((fixtureHour+60)*1000)});
  await page.route("**/backend/v1/config",r=>r.fulfill({json:{production:true,public:false,mode:"private",restricted_metrics_only:true}}));
  await page.route("**/backend/v1/auth/browser/config",r=>r.fulfill({json:{enabled:false}}));
  await page.route("**/backend/v1/enterprise/me",r=>r.fulfill({json:{subject:"fixture-viewer",organizations:[{id:"org",name:"Fixture",role:"viewer",workspaces:[{id:"ws-a",name:"First",environment:"production",role:"viewer"},{id:"ws-b",name:"Second",environment:"production",role:"viewer"}]}]}}));
- await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[{namespace:"metrics-pilot",service:"resource-01",last_seen:latest,metadata:{resource_type:"ecs",metrics:{CPUUtilization:0},missing:["MemoryUtilization"]}},{namespace:"metrics-pilot",service:"resource-02",last_seen:latest,metadata:{resource_type:"ecs",metrics:{CPUUtilization:20},missing:[]}}]}));
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[{namespace:"metrics-pilot",service:"resource-01",last_seen:latest,metadata:{resource_type:"ecs",metrics:{CPUUtilization:0},missing:["MemoryUtilization"]}},{namespace:"metrics-pilot",service:"resource-02",last_seen:latest,metadata:{resource_type:"ecs",metrics:{CPUUtilization:20},missing:[]}},{namespace:"metrics-pilot",service:"resource-30",last_seen:fixtureHour+3600,metadata:{resource_type:"ecs",metrics:{CPUUtilization:99},missing:[]}}]}));
  await page.route("**/backend/v1/monitor/signals?*",r=>r.fulfill({json:[]}));
  await page.goto("/console");await page.getByLabel("OIDC access token").fill("synthetic-evidence-token");await page.getByRole("button",{name:"Verify identity"}).click();
  await expect(page.getByRole("region",{name:"Operational evidence"})).toBeVisible();
+ await expect(page.getByRole("option",{name:/resource-30/})).toHaveCount(0);
 }
 test("operational evidence is requested only for chosen resource on demand, and handles zero, missing, deviation and isolation",async({page})=>{
  let calls: {resource:string;hours:string|null;workspace:string|undefined;method:string}[]=[];
