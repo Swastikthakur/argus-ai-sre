@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import os
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
@@ -197,3 +198,26 @@ def heartbeat(body: Heartbeat, authorization: str = Header(), tenant=Depends(con
             db.record_audit(s, tenant, "connector.connection_changed", connector_id=row.id, status=status)
         s.commit()
         return {"status": status, "server_time": row.last_seen}
+
+
+@router.get("/reader-ready")
+def reader_ready(response: Response, authorization: str = Header(), tenant=Depends(connector_actor)):
+    """Read-only preflight: verify the restricted workspace and managed token."""
+    if (
+        not restricted_metrics.enabled()
+        or os.getenv("ARGUS_PRODUCTION") != "1"
+        or os.getenv("ARGUS_PUBLIC_DEMO") != "0"
+        or os.getenv("ARGUS_PROVIDER", "deterministic") != "deterministic"
+    ):
+        raise HTTPException(403, "Restricted metrics profile required")
+    response.headers["Cache-Control"] = "no-store"
+    with db.Session() as s:
+        restricted_metrics.lock_active_workspace(s, tenant)
+        restricted_metrics.active_connector(s, tenant, authorization)
+    return {
+        "public": False,
+        "production": True,
+        "restricted_metrics_only": True,
+        "provider": "deterministic",
+        "managed_connector_active": True,
+    }
