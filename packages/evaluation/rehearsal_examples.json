@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "repeats": 2,
+  "scenarios": [
+    {
+      "scenario_id": "payment-crash",
+      "kind": "service_crash",
+      "service": "payments"
+    },
+    {
+      "scenario_id": "database-unavailable",
+      "kind": "database_connectivity",
+      "service": "orders"
+    },
+    {
+      "scenario_id": "inventory-timeout",
+      "kind": "downstream_timeout",
+      "service": "inventory"
+    },
+    {
+      "scenario_id": "rejected-unhealthy-release",
+      "kind": "faulty_deployment",
+      "service": "payments",
+      "decision": "reject"
+    },
+    {
+      "scenario_id": "stop-cache-failure",
+      "kind": "cache_unavailability",
+      "service": "users",
+      "decision": "emergency_stop"
+    },
+    {
+      "scenario_id": "argus-db-readiness",
+      "scope": "control_plane",
+      "kind": "database_unavailable",
+      "service": "argus-api",
+      "decision": "restore_fixture"
+    }
+  ]
+}
