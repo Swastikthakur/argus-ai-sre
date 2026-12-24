@@ -174,6 +174,10 @@ def reserve_provider():
 
 def provider_hypotheses(state, baseline):
     provider = os.getenv("ARGUS_PROVIDER", "deterministic")
+    if provider == "local_evidence":
+        from argus.local_evidence import select_evidence
+
+        return select_evidence(state, baseline)
     if provider in {"deterministic", "local_ollama"}:
         return baseline, {"provider": "deterministic", "tokens": 0, "estimated_cost": 0}
     if provider == "synthetic_fallback":
