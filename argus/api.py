@@ -48,6 +48,7 @@ from packages.remediation.actions import decide, emergency_stop, verify_recovery
 from argus.enterprise import router as enterprise_router
 from argus.browser_auth import router as browser_auth_router
 from argus.declared_topology import router as topology_router
+from argus.operational_evidence import router as operational_evidence_router
 from argus.business_context import router as business_context_router
 from argus.infrastructure import router as infrastructure_router
 from argus.staging_remediation import router as staging_router
@@ -78,6 +79,7 @@ for router in (
     security_router,
     browser_auth_router,
     topology_router,
+    operational_evidence_router,
     business_context_router,
 ):
     app.include_router(router)
