@@ -183,12 +183,17 @@ PINNED_IP = "127.0.0.1"
 
 
 def control_endpoint(url):
+    if any(ord(ch) <= 32 or ord(ch) == 127 for ch in url):
+        raise Blocked("Unexpected characters in private control URL")
     parsed = urlsplit(url)
     if (
         parsed.scheme != "https"
-        or parsed.username
-        or parsed.password
-        or parsed.path
+        or parsed.username is not None
+        or parsed.password is not None
+        or "?" in url
+        or "#" in url
+        or parsed.path not in ("", "/backend")
+        or (parsed.path == "/backend" and parsed.hostname != LOCAL_DNS)
         or parsed.query
         or parsed.fragment
         or parsed.hostname is None
@@ -310,6 +315,13 @@ class PrivateSink:
         )
 
     def query(self, method, path, **kwargs):
+        if (method, path) not in {
+            ("GET", "/v1/infrastructure/reader-ready"),
+            ("POST", "/v1/monitor/ingest"),
+        }:
+            raise Blocked("Unexpected private control route")
+        # The activation's exact digest-pinned prefix is either empty or /backend.
+        control_endpoint(self.activation.control_url)
         with self.client.stream(method, self.activation.control_url + path, **kwargs) as response:
             if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                 raise Blocked("Private control request refused")

@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import {useEffect,useRef,useState,type FormEvent} from "react";
-import {request} from "../api";
+import {request,watchSession,SessionExpiredError} from "../api";
 import {ArrowRight} from "lucide-react";
 import {ArgusMark,ArgusLoading,Skeleton} from "../../components/brand";
 import Staging from "./staging";
@@ -35,6 +35,7 @@ function Environment({value,change}:{value:string;change:(v:string)=>void}){retu
 function Secret({value,close}:{value:string;close:()=>void}){const [show,setShow]=useState(false);return <div className="enterprise-info"><strong>One-time credential</strong><p>Copy into your authorized secret store. It is not retained in browser storage; dismissing this message removes it from the screen.</p><input aria-label="One-time credential" readOnly value={value} type={show?"text":"password"}/><div className="enterprise-actions"><button className="secondary" onClick={()=>setShow(!show)}>{show?"Hide":"Reveal"}</button><button className="secondary" onClick={close}>Dismiss credential</button></div></div>}
 export default function Enterprise(){
  const [config,setConfig]=useState<Config|null>(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[auth,setAuth]=useState(""),[token,setToken]=useState(""),[profile,setProfile]=useState<Profile|null>(null);
+ const [sessionExpired,setSessionExpired]=useState(false);
  const [oidc,setOIDC]=useState<BrowserOIDC|null>(null),oidcInitialized=useRef(false);
  const [orgId,setOrgId]=useState(""),[wsId,setWsId]=useState(""),[tab,setTab]=useState("Infrastructure");
  const [orgName,setOrgName]=useState(""),[wsName,setWsName]=useState(""),[env,setEnv]=useState("development"),[rename,setRename]=useState("");
@@ -51,8 +52,15 @@ export default function Enterprise(){
  const api=<T,>(path:string,body?:unknown,method?:string)=>request<T>(path,token,body,wsId||undefined,method);
  useEffect(()=>{request<Config>("/v1/config").then(c=>{setConfig(c);if(c.restricted_metrics_only)setTab("Overview")}).catch(e=>setError(e.message))},[]);
  const refreshProfile=async(t=token)=>{const data=await request<Profile>("/v1/enterprise/me",t);setProfile(data);const o=data.organizations.find(o=>o.id===orgId)||data.organizations[0];setOrgId(o?.id||"");setWsId(o?.workspaces.find(w=>w.id===wsId)?.id||o?.workspaces[0]?.id||"")};
- const run=async(fn:()=>Promise<unknown>)=>{setError("");setBusy(true);try{await fn()}catch(e){setError(e instanceof Error?e.message:"Request failed")}finally{setBusy(false)}};
+ const run=async(fn:()=>Promise<unknown>)=>{setError("");setBusy(true);try{await fn()}catch(e){if(!(e instanceof SessionExpiredError))setError(e instanceof Error?e.message:"Request failed")}finally{setBusy(false)}};
  const refresh=()=>setEpoch(v=>v+1);
+ useEffect(()=>{
+  if(!token)return;
+  return watchSession(token,()=>{
+   setToken("");setProfile(null);setOrgId("");setWsId("");setSecret("");setInvite("");setAuth("");setError("");setBusy(false);setSessionExpired(true);
+   setTab(restricted?"Overview":"Infrastructure");
+  });
+ },[token,restricted]);
  const confirmMonitoringRecovery=async()=>{
   if(!canConfirmRecovery||!chosen||busy||recoveryPending.current)return;
   if(!window.confirm("Confirm the monitoring-reported recovery and close this incident? This records an operator acknowledgement, not independent application health verification. No infrastructure action is performed."))return;
@@ -86,15 +94,15 @@ export default function Enterprise(){
    }catch(e){if(active)setError(e instanceof Error?e.message:"Could not load workspace")}};
    load();return()=>{active=false}
  },[token,orgId,wsId,tab,epoch,org?.role,restricted]);
- const login=(e:FormEvent)=>{e.preventDefault();run(async()=>{const t=auth;await refreshProfile(t);setToken(t);setAuth("")})};
+ const login=(e:FormEvent)=>{e.preventDefault();setSessionExpired(false);run(async()=>{const t=auth;await refreshProfile(t);setToken(t);setAuth("")})};
  const form=(fn:()=>Promise<unknown>)=>(e:FormEvent)=>{e.preventDefault();run(fn)};
  const switchOrg=(id:string)=>{setOrgId(id);setTab(restricted?"Overview":"Infrastructure");setWsId(profile?.organizations.find(o=>o.id===id)?.workspaces[0]?.id||"");setError("");setRename("")};
- const signOut=()=>{setToken("");setProfile(null);setOrgId("");setWsId("");setSecret("");setError("");setAuth("")};
+ const signOut=()=>{setSessionExpired(false);setInvite("");setToken("");setProfile(null);setOrgId("");setWsId("");setSecret("");setError("");setAuth("")};
  return <main className="enterprise"><header><Link className="product-brand" href="/"><ArgusMark size={36}/><span>ARGUS<small>ENTERPRISE CONSOLE</small></span></Link>{profile?<button className="secondary" onClick={signOut}>Sign out</button>:<Link className="enterprise-link" href="/">Back to product</Link>}</header>
- {error&&<div className="enterprise-alert" role="alert">{error}</div>}{busy&&<ArgusLoading label="Updating workspace" inline/>}
+ {error&&!sessionExpired&&<div className="enterprise-alert" role="alert">{error}</div>}{busy&&<ArgusLoading label="Updating workspace" inline/>}
  {!config?<section className="enterprise-access"><h1>Checking installation</h1>{error?<p>The backend could not be reached. Check the installation and retry.</p>:<Skeleton label="Verifying installation mode" kind="form"/>}{error&&<button onClick={()=>window.location.reload()}>Retry</button>}</section>:
  !config.production||config.public?<section className="enterprise-access"><span className="product-kicker">Deployment required</span><h1>Connect your own infrastructure</h1><p>This installation is a demonstration, not a company production control plane. Organization provisioning, OIDC sign-in and infrastructure credentials are available only on an authorized self-hosted production installation.</p><p>Do not enter organization tokens, monitoring credentials or real customer data here.</p><div className="enterprise-actions"><a className="product-button" href={docs}>Deployment guide <ArrowRight size={17}/></a><Link className="product-button outline" href="/demo">Try Demo</Link></div></section>:
- !profile?<section className="enterprise-access"><span className="product-kicker">Enterprise access</span><h1>Sign in with your organization</h1><p>Use the identity provider configured by your organization. Membership controls access to each private workspace.</p>{oidc?.enabled?<button className="product-button" disabled={busy} onClick={()=>run(()=>beginOIDC(oidc))}>Continue with organization sign-in <ArrowRight size={17}/></button>:(oidc===null&&!error?<Skeleton kind="form" label="Checking organization sign-in"/>:<p>Browser SSO is not configured. Ask your installation administrator to enable it.</p>)}<details open={oidc?.enabled?undefined:true}><summary>Advanced: use an issued access token</summary><p>The token remains in memory only for this tab.</p><form className="enterprise-form" onSubmit={login}><label>OIDC access token<input type="password" autoComplete="off" required value={auth} onChange={e=>setAuth(e.target.value)}/></label><button disabled={busy||!auth}>Verify identity</button></form></details></section>:
+ !profile?<section className="enterprise-access"><span className="product-kicker">Enterprise access</span><h1>{sessionExpired?"Session expired, sign in again":"Sign in with your organization"}</h1>{sessionExpired&&<p role="status">Your private session has ended. Sign in again to continue; your workspace access and security settings have not changed.</p>}<p>Use the identity provider configured by your organization. Membership controls access to each private workspace.</p>{oidc?.enabled?<button className="product-button" disabled={busy} onClick={()=>{setSessionExpired(false);run(()=>beginOIDC(oidc))}}>Continue with organization sign-in <ArrowRight size={17}/></button>:(oidc===null&&!error?<Skeleton kind="form" label="Checking organization sign-in"/>:<p>Browser SSO is not configured. Ask your installation administrator to enable it.</p>)}<details open={oidc?.enabled?undefined:true}><summary>Advanced: use an issued access token</summary><p>The token remains in memory only for this tab.</p><form className="enterprise-form" onSubmit={login}><label>OIDC access token<input type="password" autoComplete="off" required value={auth} onChange={e=>setAuth(e.target.value)}/></label><button disabled={busy||!auth}>Verify identity</button></form></details></section>:
  <div className="enterprise-stack"><div><span className="product-kicker">Authorized workspaces</span><h1>Operations console</h1><p>Signed in as <span className="enterprise-meta">{profile.subject}</span>. Data below is scoped to the selected workspace.</p>{restricted&&<div className="enterprise-info"><strong>Restricted metrics workspace</strong><p>Only approved numeric CloudWatch metrics and alarm states are accepted. One authorized poll at a time; no logs, release events, model analysis, remediation or continuous monitoring. Missing or stale evidence is unknown.</p></div>}</div>
  <details className="enterprise-onboarding" open={!org||undefined}><summary>Organization provisioning &amp; invitations</summary><div className="enterprise-grid">
  {profile.can_create_organization&&(!restricted||!org)&&<section><h2>Create organization</h2><p>Provision an initial workspace in a defined environment.</p><form className="enterprise-form" onSubmit={form(async()=>{await api("/v1/enterprise/organizations",{name:restricted?"Restricted monitoring":orgName,workspace_name:restricted?"Numeric metrics":wsName,environment:restricted?"production":env});setOrgName("");setWsName("");await refreshProfile()})}>{restricted?<p>Provision the dedicated numeric metrics workspace without customer names.</p>:<><label>Organization name<input required value={orgName} onChange={e=>setOrgName(e.target.value)}/></label><label>Initial workspace name<input required value={wsName} onChange={e=>setWsName(e.target.value)}/></label><Environment value={env} change={setEnv}/></>}<button disabled={busy}>Create organization</button></form></section>}

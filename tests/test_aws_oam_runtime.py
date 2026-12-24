@@ -332,15 +332,17 @@ def test_source_receipt_scope_fail_closed(fixture, wire, capsys, field):
     assert not wire[0] and not FakeSession.instances
 
 
-def test_named_endpoint_offline_status(fixture, wire, capsys):
-    fixture[1]["control_url"] = "https://app.argus.test:8443"
+@pytest.mark.parametrize("prefix", ["", "/backend"])
+def test_named_endpoint_offline_status(fixture, wire, capsys, prefix):
+    fixture[1]["control_url"] = "https://app.argus.test:8443" + prefix
     assert reader.main(arguments(fixture, "status")) == 0
     assert json.loads(capsys.readouterr().out)["aws_calls"] == 0
     assert not wire[0] and not FakeSession.instances
 
 
 @pytest.mark.parametrize("hostname", ["app.argus.test", "other.invalid"])
-def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
+@pytest.mark.parametrize("prefix", ["", "/backend"])
+def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname, prefix):
     """Only an ephemeral local synthetic TLS server. Never contact AWS or real ARGUS."""
     import http.server
     import socket
@@ -374,14 +376,35 @@ def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
     )
     received = []
     tls_names = []
+    redirect_ready = [False]
 
     class Handler(http.server.BaseHTTPRequestHandler):
+        def reply(self, data, status=200):
+            payload = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            if status == 302:
+                self.send_header("Location", "/wrong")
+            self.end_headers()
+            self.wfile.write(payload)
+
         def do_GET(self):
             received.append((self.headers["Host"], self.path, self.client_address[0]))
-            self.send_response(200)
-            self.send_header("Content-Length", "2")
-            self.end_headers()
-            self.wfile.write(b"{}")
+            if self.path == prefix + "/v1/infrastructure/reader-ready":
+                if redirect_ready[0]:
+                    self.reply({}, status=302)
+                else:
+                    self.reply({**reader.PROTECTED_PROFILE, "managed_connector_active": True})
+            elif self.path == prefix + "/reader-ready":
+                self.reply({})
+            else:
+                self.reply({}, status=302)
+
+        def do_POST(self):
+            received.append((self.headers["Host"], self.path, self.client_address[0]))
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert self.path == prefix + "/v1/monitor/ingest"
+            self.reply({"accepted": len(body["signals"]), "duplicates": 0, "incidents": []})
 
         def log_message(self, *_):
             pass
@@ -403,7 +426,7 @@ def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
         return resolver(host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", guard_resolver)
-    url = f"https://app.argus.test:{port}"
+    url = f"https://app.argus.test:{port}" + prefix
     context = reader.control_context(url, cert)
     transport = reader.control_transport(url, context)
     try:
@@ -411,7 +434,7 @@ def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
             if hostname == "app.argus.test":
                 response = client.get(url + "/reader-ready")
                 assert response.status_code == 200
-                assert received == [(f"app.argus.test:{port}", "/reader-ready", "127.0.0.1")]
+                assert received == [(f"app.argus.test:{port}", prefix + "/reader-ready", "127.0.0.1")]
                 with pytest.raises(Blocked):
                     client.get(f"https://other.invalid:{port}/reader-ready")
                 with pytest.raises(Blocked):
@@ -424,7 +447,52 @@ def test_named_tls_real_loopback_no_dns(monkeypatch, tmp_path, hostname):
                 assert not received
             assert tls_names == ["app.argus.test"]
             assert resolved == ["127.0.0.1"]
+        if hostname == "app.argus.test":
+            sink = reader.PrivateSink(SimpleNamespace(control_url=url, workspace_id="a" * 36), "fixture-token", context)
+            try:
+                assert sink.config()["managed_connector_active"] is True
+                sink.send([SimpleNamespace(model_dump=lambda mode: {"synthetic": 1})])
+                assert [row[1] for row in received] == [
+                    prefix + "/reader-ready",
+                    prefix + "/v1/infrastructure/reader-ready",
+                    prefix + "/v1/monitor/ingest",
+                ]
+                with pytest.raises(Blocked):
+                    sink.query("GET", "/wrong")
+                assert resolved == ["127.0.0.1"] * 3
+                assert tls_names == ["app.argus.test"] * 3
+                redirect_ready[0] = True
+                with pytest.raises(Blocked):
+                    sink.config()
+                assert received[-1][1] == prefix + "/v1/infrastructure/reader-ready"
+                assert len(received) == 4  # Redirect forbidden; no second HTTP request.
+            finally:
+                sink.close()
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://app.argus.test:8443/backend/",
+        "https://app.argus.test:8443/backend/v1",
+        "https://app.argus.test:8443/other",
+        "https://app.argus.test:8443/%62ackend",
+        "https://app.argus.test:8443/backend/../other",
+        "https://app.argus.test:8443/backend?redirect=1",
+        "https://app.argus.test:8443/backend?",
+        "https://app.argus.test:8443/backend#",
+        "https://app.argus.test:8443/back\nend",
+        "https://127.0.0.1:8443/backend",
+        "https://@app.argus.test:8443/backend",
+        "https://[::1]:8443/backend",
+    ],
+)
+def test_unapproved_backend_route_blocked(fixture, wire, capsys, url):
+    fixture[1]["control_url"] = url
+    assert reader.main(arguments(fixture, "status")) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    assert not wire[0] and not FakeSession.instances

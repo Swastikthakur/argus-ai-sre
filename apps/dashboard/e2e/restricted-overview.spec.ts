@@ -26,7 +26,7 @@ test("restricted viewer opens evidence overview, real trends, and isolated works
  await expect(page.getByRole("heading",{name:"42%",exact:true})).toBeVisible();
  await expect(page.getByRole("button",{name:"Register connector",exact:true})).toHaveCount(0);
  await page.getByLabel("Choose resource").selectOption("metrics-pilot/resource-02");
- await expect(page.getByRole("img",{name:/Database connections historical plot; 3 recorded samples, 0 missing/})).toBeVisible();
+ await expect(page.getByRole("img",{name:/Database connections historical plot; 4 recorded samples, 0 missing/})).toBeVisible();
  await expect(page.getByRole("heading",{name:"42%",exact:true})).toHaveCount(0);
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
@@ -44,4 +44,31 @@ test("operator overview empty-state opens existing guided setup, without making 
  await page.getByRole("button",{name:"Set up or check connection"}).click();
  await expect(page.getByRole("heading",{name:"Connect your company"})).toBeVisible();
  await expect(page.getByRole("button",{name:"Register connector"})).toBeDisabled();expect(writes).toBe(0);
+});
+
+test("expired authenticated topology session returns to sign-in, clears data and permits a new session",async({page})=>{
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[]}));
+ let calls=0;await page.route("**/backend/v1/monitor/topology/observed",r=>{calls++;return r.fulfill({status:401,json:{detail:"Unauthorized"}})});
+ await enter(page,"viewer");await expect(page.getByText("No recorded measurements are available.",{exact:false})).toBeVisible();
+ await page.getByRole("button",{name:"Topology",exact:true}).click();
+ await expect(page.getByRole("heading",{name:"Session expired, sign in again"})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"Fixture A overview"})).toHaveCount(0);
+ await expect(page.getByText("Topology unavailable",{exact:false})).toHaveCount(0);
+ await expect(page.getByLabel("OIDC access token")).toHaveValue("");
+ expect(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]))).not.toContain("synthetic-overview-token");
+ expect(calls).toBe(1);
+ await page.getByLabel("OIDC access token").fill("new-synthetic-token");
+ await page.getByRole("button",{name:"Verify identity"}).click();
+ await expect(page.getByRole("heading",{name:"Fixture A overview"})).toBeVisible();
+});
+
+test("latest numeric inventory sample remains visible if historical series is unavailable",async({page})=>{
+ const now=Math.floor(Date.now()/1000)-30;
+ await page.route("**/backend/v1/monitor/services",r=>r.fulfill({json:[{namespace:"metrics-pilot",service:"resource-01",last_seen:now,metadata:{resource_type:"alb",metrics:{HTTPCode_Target_5XX_Count:0,TargetResponseTime:0.13},missing:["RequestCount"]}}]}));
+ await page.route("**/backend/v1/monitor/signals?*",r=>r.fulfill({status:503,json:{detail:"Unavailable"}}));
+ await enter(page,"viewer");
+ await expect(page.getByText("Showing the last available inventory snapshot only.",{exact:false})).toBeVisible();
+ await expect(page.getByRole("img",{name:/Target server errors historical plot; 1 recorded samples/})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"0.13 s",exact:true})).toBeVisible();
+ await expect(page.getByText("Business outcomes such as sign-ups",{exact:false})).toBeVisible();
 });
