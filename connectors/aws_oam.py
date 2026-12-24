@@ -11,22 +11,20 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 from typing import Literal
 import re
-import stat
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from argus import restricted_metrics as rm
+from argus.private_input import private_json, unique_object as unique_object, reject_constant as reject_constant
 from argus.aws_metrics import METRICS, NAMESPACES
 from connectors.aws_cloudwatch import Config, PERIOD, MAX_QUERIES, MAX_RESOURCES, metric_queries, maximum_attempts_31d
 
 METRIC_TYPE = "AWS::CloudWatch::Metric"
 ACCOUNT = re.compile(r"[0-9]{12}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
-MAX_INPUT_BYTES = 65536
 
 
 class OAMConfig(BaseModel):
@@ -147,36 +145,19 @@ def validate_sink_policy(config: OAMConfig, approval: ApprovalManifest, policy: 
         raise ValueError("Sink policy does not exactly match approved metric-only template")
 
 
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("Duplicate JSON property")
-        result[key] = value
-    return result
+def verify_against_approved_config(manifest, config, approval):
+    """Owner-side offline prerequisite: sanitized alias/type set equals exact approved OAM scope."""
+    from argus.restricted_dependency_manifest import Manifest
 
-
-def reject_constant(_):
-    raise ValueError("Invalid JSON number")
-
-
-def private_json(path: Path, expected_sha256: str | None = None):
-    # Check the opened FD, not the path prior to opening; reject symlinks,
-    # pipes, devices and public files. Never return raw input in errors.
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as source:
-        mode = os.fstat(source.fileno())
-        if not stat.S_ISREG(mode.st_mode) or mode.st_uid != os.getuid() or mode.st_mode & 0o077:
-            raise ValueError("Private input must be a regular owner-only file")
-        raw = source.read(MAX_INPUT_BYTES + 1)
-    if len(raw) > MAX_INPUT_BYTES:
-        raise ValueError("Private input limit exceeded")
-    if expected_sha256 is not None and (
-        not DIGEST.fullmatch(expected_sha256)
-        or not hmac.compare_digest(hashlib.sha256(raw).hexdigest(), expected_sha256)
+    manifest = Manifest.model_validate(manifest.model_dump())
+    config = validated(config, approval)
+    allowed = {(r.alias, r.kind) for r in config.metrics.resources}
+    if (
+        manifest.approved_config_sha256 != canonical_digest(config)
+        or allowed != {(r.alias, r.resource_type) for r in manifest.resources}
     ):
-        raise ValueError("Config checksum mismatch")
-    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
+        raise ValueError("Manifest differs from independent approved metric scope")
+    return manifest
 
 
 def dry_summary(config: OAMConfig, approval: ApprovalManifest) -> dict:

@@ -13,6 +13,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from argus import restricted_metrics as rm
+from argus.private_input import private_json
 
 MAX_AGE = 7 * 86400
 Kind = Literal["alb", "ecs", "rds", "sqs", "ec2"]
@@ -62,21 +63,6 @@ class Manifest(BaseModel):
         return self
 
 
-def verify_against_approved_config(manifest, config, approval):
-    """Owner-side offline prerequisite: sanitized alias/type set equals exact approved OAM scope."""
-    from connectors.aws_oam import canonical_digest, validated
-
-    manifest = Manifest.model_validate(manifest.model_dump())
-    config = validated(config, approval)
-    allowed = {(r.alias, r.kind) for r in config.metrics.resources}
-    if (
-        manifest.approved_config_sha256 != canonical_digest(config)
-        or allowed != {(r.alias, r.resource_type) for r in manifest.resources}
-    ):
-        raise ValueError("Manifest differs from independent approved metric scope")
-    return manifest
-
-
 def load_manifest(tenant, now, retention_cutoff):
     """Fail closed without leaking a path, hash, raw input or validation errors."""
     if os.getenv("ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_ENABLED") != "1":
@@ -84,8 +70,6 @@ def load_manifest(tenant, now, retention_cutoff):
     if not rm.enabled() or os.getenv("ARGUS_PRODUCTION") != "1" or os.getenv("ARGUS_PUBLIC_DEMO") != "0":
         return None, "unavailable"
     try:
-        from connectors.aws_oam import private_json
-
         path = os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_PATH"]
         expected = os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_SHA256"]
         config_digest = os.environ["ARGUS_RESTRICTED_TOPOLOGY_APPROVED_CONFIG_SHA256"]
@@ -95,9 +79,9 @@ def load_manifest(tenant, now, retention_cutoff):
         if (
             model.workspace_id != tenant
             or model.approved_config_sha256 != config_digest
-            or not retention_cutoff <= model.approved_at <= now < model.expires_at
+            or not retention_cutoff < model.approved_at <= now < model.expires_at
         ):
             raise ValueError("Approval is not valid for this workspace or time")
         return model, "approved"
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None, "unavailable"

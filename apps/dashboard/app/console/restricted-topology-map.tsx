@@ -11,12 +11,26 @@ import styles from "./restricted-topology-map.module.css";
 type Evidence={source:string;kind:string;last_seen:number};
 type Resource={namespace:string;service:string;last_seen:number|null;resource_type:string|null;evidence:Evidence[];configured_resource_type?:string;configuration_approved_at?:number};
 type Relationship={source:string;target:string;relation:string;provenance:"owner-verified-configuration"|"owner-declared";approved_at:number;expires_at:number};
-type Snapshot={as_of:number;since:number;nodes:Resource[];edges?:Relationship[];dependencies:"unknown"|"owner-supplied";provenance:"restricted-numeric-observations";manifest_status?:"not-configured"|"unavailable"|"approved"};
+type Snapshot={as_of:number;since:number;nodes:Resource[];edges?:Relationship[];dependencies:"unknown"|"owner-supplied";provenance:"restricted-numeric-observations";manifest_status?:"not-configured"|"unavailable"|"approved";manifest_valid_until?:number|null;local_deadline_ms?:number};
 const key=(n:Resource)=>n.namespace+"/"+n.service;
 const time=(t:number)=>new Date(t*1000).toLocaleString();
 const kind=(n:Resource)=>n.resource_type??n.configured_resource_type??"unknown";
 const types:Record<string,{name:string;icon:typeof Cloud}>={alb:{name:"Load balancers",icon:Network},ecs:{name:"Containers",icon:Layers},ec2:{name:"Compute",icon:Server},rds:{name:"Databases",icon:Database},sqs:{name:"Queues",icon:Workflow},unknown:{name:"Unclassified",icon:Cloud}};
 
+function stripManifest(s:Snapshot,status:Snapshot["manifest_status"]="unavailable"):Snapshot{
+ return {...s,manifest_status:status,manifest_valid_until:null,local_deadline_ms:undefined,dependencies:"unknown",edges:[],nodes:s.nodes.filter(n=>n.evidence.length).map(n=>{
+  const observed={...n};delete observed.configured_resource_type;delete observed.configuration_approved_at;return observed;
+ })};
+}
+function boundManifest(s:Snapshot,started:number):Snapshot{
+ if(s.manifest_status!=="approved")return stripManifest(s,s.manifest_status??"not-configured");
+ const expires=s.manifest_valid_until;
+ if(typeof expires!=="number"||!Number.isFinite(expires)||!Number.isFinite(s.as_of)||document.hidden)return stripManifest(s);
+ // Use both real wall time and conservative server-relative monotonic time.
+ // Count request latency against expiry and never extend the approval on clock rollback.
+ const now=performance.now(),remaining=Math.min(expires-Date.now()/1000,expires-s.as_of-(now-started)/1000,7*86400);
+ return remaining>0?{...s,local_deadline_ms:now+remaining*1000}:stripManifest(s);
+}
 export default function NumericTopology({token,workspace}:{token:string;workspace:string}){
  const [snapshot,setSnapshot]=useState<Snapshot|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[refresh,setRefresh]=useState(0),[selected,setSelected]=useState("");
  useEffect(()=>{
@@ -24,16 +38,39 @@ export default function NumericTopology({token,workspace}:{token:string;workspac
   async function load(){
    if(busy)return;busy=true;setLoading(true);
    try{
-    const next=await request<Snapshot>("/v1/monitor/topology/observed",token,undefined,workspace);
-    if(next.provenance!=="restricted-numeric-observations"||!["unknown","owner-supplied"].includes(next.dependencies))throw new Error("Unexpected evidence profile");
-    if(!cancelled){setSnapshot(next);setError("");setSelected(s=>next.nodes.some(n=>key(n)===s)?s:"")}
+    const started=performance.now();
+    const response=await request<Snapshot>("/v1/monitor/topology/observed",token,undefined,workspace);
+    if(response.provenance!=="restricted-numeric-observations"||!["unknown","owner-supplied"].includes(response.dependencies))throw new Error("Unexpected evidence profile");
+    if(!cancelled){const next=boundManifest(response,started);setSnapshot(next);setError("");setSelected(s=>next.nodes.some(n=>key(n)===s)?s:"")}
    }catch{if(!cancelled){setSnapshot(null);setSelected("");setError("Topology unavailable. Refresh to retrieve authorized observations.")}}
    finally{busy=false;if(!cancelled)setLoading(false)}
   }
   void load();
   const timer=setInterval(()=>{if(!document.hidden)void load()},30000);
-  return()=>{cancelled=true;clearInterval(timer)}
+  const visible=()=>{if(!document.hidden)void load()};
+  document.addEventListener("visibilitychange",visible);
+  window.addEventListener("pageshow",visible);
+  return()=>{cancelled=true;clearInterval(timer);document.removeEventListener("visibilitychange",visible);window.removeEventListener("pageshow",visible)}
  },[token,workspace,refresh]);
+ // Independent of polling: expiry clears configured-only data and edges,
+ // even when the next request hangs. Hide architecture before tab freezing.
+ useEffect(()=>{
+  if(snapshot?.manifest_status!=="approved")return;
+  const deadline=snapshot.local_deadline_ms,expires=snapshot.manifest_valid_until;
+  const clear=()=>setSnapshot(current=>current?.manifest_status==="approved"?stripManifest(current):current);
+  const check=()=>{
+   if(document.hidden||typeof deadline!=="number"||typeof expires!=="number"||performance.now()>=deadline||Date.now()/1000>=expires)clear();
+  };
+  check();
+  const timer=window.setTimeout(clear,Math.max(0,Math.min((deadline??0)-performance.now(),((expires??0)-Date.now()/1000)*1000)));
+  // Periodic check detects forward wall-clock changes without depending on fetch.
+  const wallClock=window.setInterval(check,1000);
+  document.addEventListener("visibilitychange",check);
+  document.addEventListener("freeze",clear);
+  window.addEventListener("pagehide",clear);
+  window.addEventListener("focus",check);
+  return()=>{window.clearTimeout(timer);window.clearInterval(wallClock);document.removeEventListener("visibilitychange",check);document.removeEventListener("freeze",clear);window.removeEventListener("pagehide",clear);window.removeEventListener("focus",check)};
+ },[snapshot]);
  const resources=snapshot?.nodes??[];
  const grouped=useMemo(()=>{
   const groups=new Map<string,Resource[]>();

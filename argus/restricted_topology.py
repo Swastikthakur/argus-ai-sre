@@ -13,6 +13,7 @@ def numeric_snapshot(tenant):
     nodes = {}
     edges = []
     manifest_status = "not-configured"
+    manifest_valid_until = None
     with db.Session() as session:
         since = max(now - LOOKBACK_SECONDS, rm.cutoff(session, tenant, now))
         if not rm.disconnected(session, tenant):
@@ -71,10 +72,15 @@ def numeric_snapshot(tenant):
                 if manifest:
                     permitted = {r.alias: r.resource_type for r in manifest.resources}
                     # An observed alias/type mismatch invalidates the entire architecture manifest.
-                    if any(alias not in permitted or (n["resource_type"] is not None and n["resource_type"] != permitted[alias])
-                           for alias, n in nodes.items()):
+                    if any(
+                        alias not in permitted
+                        or (n["resource_type"] is not None and n["resource_type"] != permitted[alias])
+                        or (any(e["kind"] == "window" for e in n["evidence"]) and permitted[alias] != "alb")
+                        for alias, n in nodes.items()
+                    ):
                         manifest_status = "unavailable"
                     else:
+                        manifest_valid_until = min(manifest.expires_at, manifest.approved_at + rm.days_for(session, tenant) * 86400)
                         for alias, kind in permitted.items():
                             node = nodes.setdefault(alias, {
                                 "namespace": rm.NAMESPACE, "service": alias, "last_seen": None,
@@ -85,11 +91,11 @@ def numeric_snapshot(tenant):
                         edges = [{
                             "source": rm.NAMESPACE + "/" + e.source, "target": rm.NAMESPACE + "/" + e.target,
                             "relation": e.relation, "provenance": e.provenance,
-                            "approved_at": manifest.approved_at, "expires_at": manifest.expires_at,
+                            "approved_at": manifest.approved_at, "expires_at": manifest_valid_until,
                         } for e in manifest.edges]
     return {
         "provenance": "restricted-numeric-observations",
         "as_of": now, "since": since, "nodes": list(nodes.values()),
         "edges": edges, "dependencies": "owner-supplied" if edges else "unknown",
-        "manifest_status": manifest_status,
+        "manifest_status": manifest_status, "manifest_valid_until": manifest_valid_until,
     }

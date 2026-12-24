@@ -296,7 +296,8 @@ def test_approval_inconsistent_rejected(field, value):
 
 
 def test_owner_architecture_manifest_exact_scope_offline():
-    from argus.restricted_dependency_manifest import Manifest, verify_against_approved_config
+    from argus.restricted_dependency_manifest import Manifest
+    from connectors.aws_oam import verify_against_approved_config
     from uuid import uuid4
 
     config = OAMConfig.model_validate(config_data())

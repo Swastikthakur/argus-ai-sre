@@ -248,6 +248,27 @@ class RestrictedMetricsTests(unittest.TestCase):
         install(manifest)
         os.environ["ARGUS_RESTRICTED_TOPOLOGY_MANIFEST_SHA256"] = "f"*64
         self.assertEqual(numeric_snapshot(self.tenant)["edges"], [])
+        # Window evidence is specific to ALB target requests, so a configured
+        # non-ALB resource cannot be accepted even without observed inventory.
+        self.ingest(self.tenant, production.Batch(signals=[
+            self.signal("b", service="resource-02", kind="window",
+                        payload={"window": "5m", "total": 10, "errors": 1, "scope": "alb_target_selected_requests"}),
+        ]))
+        install(manifest)
+        contradicted = numeric_snapshot(self.tenant)
+        self.assertEqual(contradicted["manifest_status"], "unavailable")
+        self.assertEqual(contradicted["edges"], [])
+        self.assertIsNone(contradicted["manifest_valid_until"])
+        # Effective validity is also provided when there are no approved edges.
+        manifest = manifest | {
+            "resources": [manifest["resources"][0], {"alias": "resource-02", "resource_type": "alb"}],
+            "edges": [],
+        }
+        install(manifest)
+        no_edges = numeric_snapshot(self.tenant)
+        self.assertEqual(no_edges["manifest_status"], "approved")
+        self.assertEqual(no_edges["manifest_valid_until"], manifest["expires_at"])
+        self.assertEqual(no_edges["edges"], [])
         install(manifest)
         path.chmod(0o644)
         self.assertEqual(numeric_snapshot(self.tenant)["edges"], [])
