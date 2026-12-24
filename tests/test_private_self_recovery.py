@@ -255,6 +255,10 @@ class Runner:
         elif "ps" in argv:
             data = "\n".join(row.id for row in self.snap.values())
         elif "inspect" in argv:
+            # Docker's raw-inspect fallback enables missingkey=error. Migration
+            # has no Health key; select that optional map entry via index.
+            fmt = argv[argv.index("--format") + 1]
+            assert '{{with index .State "Health"}}{{json .Status}}{{else}}""{{end}}' in fmt
             data = []
             for row in self.snap.values():
                 fields = [
