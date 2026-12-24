@@ -155,7 +155,7 @@ test("restricted numeric topology is automatically populated, read-only and clea
  await expect(page.getByText(/Returned spans:/)).toHaveCount(0);
  expect(declared).toBe(0);
  state="denied";await page.getByRole("button",{name:"Refresh topology"}).click();
- await expect(page.getByRole("alert")).toContainText("Topology unavailable");
+ await expect(page.getByRole("alert").filter({hasText:"Topology unavailable. Refresh to retrieve authorized observations."})).toBeVisible();
  await expect(page.getByText("resource-01",{exact:true})).toHaveCount(0);
 });
 
