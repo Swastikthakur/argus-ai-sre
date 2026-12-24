@@ -101,7 +101,7 @@ def main():
             assert tick(docker, scope, state_dir, apply=True, now_fn=lambda: 100)["restart"] == "none"
             assert tick(docker, scope, state_dir, apply=True, now_fn=lambda: 130)["restart"] == "none"
             report = tick(docker, scope, state_dir, apply=True, now_fn=lambda: 160)
-            assert report["restart"] == "worker: restart accepted; awaiting fresh health"
+            assert report["restart"] == "worker: restart accepted; awaiting fresh health", report
             assert report["last_healthy_observation_after_attempt"] == {}
             after = wait_for_worker("healthy")
             assert {name: row.id for name, row in after.items()} == {name: row.id for name, row in before.items()}
@@ -109,7 +109,7 @@ def main():
             assert after_stamps["worker"] != stamps["worker"]
             assert all(after_stamps[s] == stamps[s] for s in stamps if s != "worker")
             verified = tick(docker, scope, state_dir, apply=True, now_fn=lambda: 190)
-            assert verified["last_healthy_observation_after_attempt"] == {"worker": 190}
+            assert verified["last_healthy_observation_after_attempt"] == {"worker": 190}, verified
             assert verified["restart"] == "none"
             print("Disposable Docker rehearsal passed: exactly one worker restarted and fresh health recovered.")
         finally:
